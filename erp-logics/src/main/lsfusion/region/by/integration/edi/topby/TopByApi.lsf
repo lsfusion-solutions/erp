@@ -24,6 +24,7 @@ TABLE soapProfile(SoapProfile);
 
 login 'Имя пользователя' = DATA STRING[100] (SoapProfile) IN id;
 password 'Пароль' = DATA STRING[100] (SoapProfile) ECHO;
+confirmOnReceive 'Подтверждать сообщения при получении' = DATA BOOLEAN (SoapProfile);
 url 'Адрес сервиса' = ABSTRACT STRING[250] (SoapProfile) CHARWIDTH 40;
 //общие параметры обмена, определяемые провайдером профиля
 provider = ABSTRACT STRING[100] (SoapProfile);
@@ -129,8 +130,16 @@ FORM confirmDocument
 
 confirmLog (STRING[100] provider, STRING[100] login, STRING[30] label, INTEGER i) = provider + ' (' + login + ') ConfirmDocumentReceived ' + (OVERRIDE label, 'document') + ' ' + id(i);
 
+//точка перехвата для провайдеров с альтернативным протоколом подтверждения (REST ЭДиН при useDocuway)
+confirmHandled = DATA LOCAL BOOLEAN ();
+overSendConfirmMessage ABSTRACT LIST (INTEGER, STRING[100], STRING[100], TEXT, STRING[100], STRING[30], BOOLEAN);
+
 //label уточняет вид документа в логе, silent отключает сообщение пользователю при ошибке; итог — requestError()
 sendConfirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, STRING[30] label, BOOLEAN silent) {
+    confirmHandled() <- NULL;
+    overSendConfirmMessage(i, login, password, url, provider, label, silent);
+    IF confirmHandled() THEN RETURN;
+
     LOCAL xml = XMLFILE();
     EXPORT confirmDocument OBJECTS login = login, password = password, documentId = id(i) XML TO xml;
     sendRequestEDI(url, xml());
@@ -145,18 +154,32 @@ sendConfirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url
     }
 }
 
-//итог ветки приёма: сообщение отмечается обработанным и подтверждается провайдеру, если подтверждение не отключено
-confirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, STRING[30] label, BOOLEAN silent, BOOLEAN disableConfirmation) {
-    IF disableConfirmation OR useV2(provider) THEN {
-        markEDIFile(id(i), TRUE, NULL);
+//подтверждение сообщения провайдеру и обновление отметок журнала; повторный запрос при уже заполненном confirmedDateTime не отправляется
+confirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, STRING[30] label, BOOLEAN silent, BOOLEAN disableConfirmation, BOOLEAN processed) {
+    IF disableConfirmation OR useV2(provider) OR confirmedDateTime(ediFile(id(i))) THEN {
+        IF processed THEN markEDIFile(id(i), TRUE, NULL);
     } ELSE {
         sendConfirmMessage(i, login, password, url, provider, label, silent);
-        markEDIFile(id(i), TRUE, TRUE IF NOT requestError());
+        markEDIFile(id(i), processed, TRUE IF NOT requestError());
     }
 }
 
+confirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, STRING[30] label, BOOLEAN silent, BOOLEAN disableConfirmation) {
+    confirmMessage(i, login, password, url, provider, label, silent, disableConfirmation, TRUE);
+}
+
 confirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, BOOLEAN disableConfirmation) {
-    confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation);
+    confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation, TRUE);
+}
+
+//ошибка подтверждения одного сообщения не должна прерывать обработку остальных сообщений очереди (кроме отмены пользователем)
+confirmMessageOnReceive (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, BOOLEAN disableConfirmation) {
+    IF NOT disableConfirmation THEN TRY {
+        confirmMessage(i, login, password, url, provider, 'on receive', TRUE, disableConfirmation, NULL);
+    } CATCH {
+        logToFile('edi', CONCAT '\n', confirmLog(provider, login, 'on receive', i) + ' error:', (OVERRIDE messageCaughtException(), ''));
+        IF isSubstring(messageCaughtException(), 'interrupted') THEN throwException(messageCaughtException());
+    }
 }
 
 receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
@@ -184,6 +207,7 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
                 //остаются от предыдущего приёма в том же действии (REST-проход ЭДиН, другой профиль) под чужими номерами строк
                 receivedFileName(INTEGER i) <- NULL;
                 countSignatures(INTEGER i) <- NULL;
+                receiveSkipped(INTEGER i) <- NULL;
 
                 fillStartParams();
 
@@ -197,6 +221,8 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
                     logToFile('edi', CONCAT ' ', provider + ' (' + login + ') Check Message type:' + documentType(i) + ' id:' + id(i), 'DocumentDate:' + documentDate(i));
                     startReceiveResult();
                     beforeOverReceiveMessages(i, login, archiveDir);
+                    IF confirmOnReceive(OVERRIDE profile(ediFile(id(i))), soapProfile(login)) THEN
+                        confirmMessageOnReceive(i, login, password, url, provider, disableConfirmation);
                     overReceiveMessages(i, login, password, url, archiveDir, disableConfirmation, provider);
                     checkReceiveResult(i, login, provider);
                 }
@@ -204,7 +230,7 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
                 //необработанные сообщения старше срока из настроек снимаются с очереди, чтобы не приходить при каждом приёме;
                 //пропущенные по настройкам остаются в очереди для тех, кто их читает
                 IF NOT disableConfirmation THEN
-                    FOR documentType(INTEGER i) AND NOT receiveSkipped(i) AND EDIFile f = ediFile(id(i)) AND NOT processedDateTime(f) AND outdated(f) DO TRY {
+                    FOR documentType(INTEGER i) AND NOT receiveSkipped(i) AND EDIFile f = ediFile(id(i)) AND NOT processedDateTime(f) AND NOT confirmedDateTime(f) AND outdated(f) DO TRY {
                         sendConfirmMessage(i, login, password, url, provider, 'unprocessed expired', TRUE);
                         IF NOT requestError() THEN {
                             markEDIFile(id(i), NULL, TRUE);
@@ -250,6 +276,7 @@ processEDIFile 'Обработать' (EDIFile f) {
         documentType(0) <- documentType(f);
         documentDate(0) <- documentDate(f);
         receivedFileName(0) <- receivedFileName(f);
+        countSignatures(0) <- NULL;
         newNS() <- newNS(profile(f));
         fillStartParams();
         startReceiveResult();
@@ -264,10 +291,15 @@ processEDIFile 'Обработать' (EDIFile f) {
             archiveEDIFile(f, data(0), receivedDir(archiveDir(profile(f))));
         }
         processedEDIFile() <- NULL;
-        overProcessEDIFile(f, 0);
-        IF NOT processedEDIFile() THEN {
-            beforeOverReceiveMessages(0, login(profile(f)), archiveDir(profile(f)));
-            overReceiveMessages(0, login(profile(f)), password(profile(f)), url(profile(f)), archiveDir(profile(f)), disableConfirmation(profile(f)), provider(profile(f)));
+        skipImportOrders() <- NULL;
+        TRY {
+            overProcessEDIFile(f, 0);
+            IF NOT processedEDIFile() THEN {
+                beforeOverReceiveMessages(0, login(profile(f)), archiveDir(profile(f)));
+                overReceiveMessages(0, login(profile(f)), password(profile(f)), url(profile(f)), archiveDir(profile(f)), disableConfirmation(profile(f)), provider(profile(f)));
+            }
+        } FINALLY {
+            skipImportOrders() <- NULL;
         }
         checkReceiveResult(0, login(profile(f)), provider(profile(f)));
         fillEndParams();
@@ -298,16 +330,8 @@ open 'Просмотреть' (INTEGER r) {
 } TOOLBAR;
 
 confirmDocumentSoap 'Подтвердить получение' (INTEGER r, STRING login, STRING password, STRING url) {
-    LOCAL xml = XMLFILE();
-    EXPORT confirmDocument OBJECTS login = login, password = password, documentId = id(r) XML TO xml;
-    sendRequestEDI(url, xml());
-    logToFile('edi', '(' + login + ') ConfirmDocumentReceived ' + id(r) + ': request sent');
-    importRequestResult(sendRequestEDIResponse(), sendRequestEDIStatus(), 'ConfirmDocumentReceivedResponse');
-    IF requestError() THEN {
-        logToFile('edi', '(' + login + ') ConfirmDocumentReceived ' + id(r) + ': ' + requestError());
-        MESSAGE '(' + login + ') Документ ' + id(r) + ' не помечен как обработанный: ' + requestError() NOWAIT;
-    } ELSE {
-        logToFile('edi', '(' + login + ') ConfirmDocumentReceived ' + id(r) + ': request succeeded');
+    sendConfirmMessage(r, STRING[100](login), STRING[100](password), url, 'TopBy', 'manual', NULL);
+    IF NOT requestError() THEN {
         markEDIFile(id(r), NULL, TRUE);
         id(r) <- NULL;
     }

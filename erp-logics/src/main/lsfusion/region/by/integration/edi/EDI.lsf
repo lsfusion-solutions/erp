@@ -264,17 +264,28 @@ receivedPath 'Файл в архиве' (EDIFile f) = receivedDir(f) + '/' + (OV
 extractedFileName = DATA STRING (EDIFile);
 path(EDIFile f) += receivedDir(f) + '/' + (OVERRIDE extractedFileName(f), receivedFileName(f), id(f));
 
-//копия тела в БД у старых записей не нужна, если файл есть в архиве
+countDaysClearEDIFile 'За сколько дней хранить журнал сообщений EDI' = DATA INTEGER ();
+EXTEND FORM options PROPERTIES countDaysClearEDIFile();
+DESIGN options { log { MOVE PROPERTY(countDaysClearEDIFile()); } }
+
+skipClear = ABSTRACT CASE BOOLEAN (EDIFile);
+
+//копия тела в БД у старых записей не нужна, если файл есть в архиве; завершённые записи журнала удаляются по сроку хранения
 clearApplicationLog () + {
     NEWSESSION {
         data(EDIFile f) <- NULL WHERE data(f) AND receivedDir(f);
+        IF countDaysClearEDIFile() > 0 THEN
+            DELETE EDIFile f WHERE f IS EDIFile
+                AND (processedDateTime(f) OR confirmedDateTime(f))
+                AND DATE(receivedDateTime(f)) <= subtract(currentDate(), countDaysClearEDIFile())
+                AND NOT skipClear(f);
         APPLY;
     }
 }
 
 //processed - ветка приёма обработала сообщение, confirmed - провайдер принял подтверждение получения
 markEDIFile (STRING id, BOOLEAN processed, BOOLEAN confirmed) {
-    NEWSESSION {
+    IF processed OR confirmed THEN NEWSESSION {
         FOR EDIFile f = ediFile(id) DO {
             IF processed THEN processedDateTime(f) <- currentDateTime();
             IF confirmed THEN confirmedDateTime(f) <- currentDateTime();

@@ -18,6 +18,7 @@ extract 'Формат docudrive' = DATA BOOLEAN (EDNProfile); //тут даже 
 skipUnzip 'Сообщения не упакованы' = DATA BOOLEAN (EDNProfile);
 url(EDNProfile p) += IF isTest(p) THEN 'https://soap-test.edn.by/topby/DmcService?wsdl' ELSE 'https://soap.edn.by/topby/DmcService?wsdl';
 urlApi 'Адрес REST API' (EDNProfile p) = IF isTest(p) THEN 'https://api-test.edn.by' ELSE 'https://api.edn.by';
+confirmOnReceive(EDNProfile p) <- TRUE WHEN SET(p IS EDNProfile);
 
 profileEDN = DATA EDNProfile (LegalEntity);
 loginProfileEDN 'Профиль ЭДиН' (LegalEntity l) = login(profileEDN(l));
@@ -29,14 +30,14 @@ ednProfile (STRING[100] login) = GROUP MIN EDNProfile p IF p IS EDNProfile BY lo
 
 FORM ednProfile 'Профиль ЭДиН'
     OBJECTS p = EDNProfile PANEL
-    PROPERTIES (p) login, password, isTest, extract, skipUnzip, url READONLY, urlApi READONLY
+    PROPERTIES (p) login, password, isTest, extract, skipUnzip, confirmOnReceive, url READONLY, urlApi READONLY
 
     EDIT EDNProfile OBJECT p
 ;
 
 FORM ednProfiles 'Профили ЭДиН'
     OBJECTS p = EDNProfile
-    PROPERTIES (p) READONLY login, isTest, url, extract
+    PROPERTIES (p) READONLY login, isTest, url, extract, confirmOnReceive
     PROPERTIES (p) NEWSESSION NEW, EDIT, DELETE
 
     LIST EDNProfile OBJECT p
@@ -63,6 +64,11 @@ migrateProfileEDN() {
     profileEDN(LegalEntity le) <- ednProfile(loginEDN(le)) WHERE loginEDN(le);
 }
 @defOnStartMigrate(migrateProfileEDN, 'Профили ЭДиН');
+
+migrateConfirmOnReceiveEDN() {
+    confirmOnReceive(EDNProfile p) <- TRUE WHERE p IS EDNProfile;
+}
+@defOnStartMigrate(migrateConfirmOnReceiveEDN, 'Подтверждение при получении ЭДиН');
 
 archiveDirEDN 'Папка принятых сообщений' = DATA STRING[100] ();
 outputDirEDN 'Папка отправленных сообщений' = DATA STRING[100] ();
@@ -153,6 +159,7 @@ receiveMessagesEDN () {
             lockEDN(login(p));
             IF lockResultEDN() THEN {
                 TRY {
+                    newNS() <- NULL;
                     overReceiveMessagesEDN(p);
                     receiveMessages(login(p), password(p), url(p), archiveDirEDN(), disableConfirmationEDN(), 'EDN');
                 } FINALLY {
@@ -214,7 +221,7 @@ fillContentEDN (INTEGER i, TEXT url) {
 }
 
 //итог — requestError()
-sendConfirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[30] label) {
+sendConfirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[30] label, BOOLEAN silent) {
     headersEDN('Authorization') <- 'Basic ' + encodeText(login + ':' + password, 'base64');
     EXTERNAL HTTP url +'/documents/'+id(i)+ '/mark-downloaded' HEADERS headersEDN;
     sendRequestEDIStatus() <- statusHttp();
@@ -223,15 +230,29 @@ sendConfirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT ur
     importRequestResult();
     IF requestError() THEN {
         logToFile('edi', confirmLog('EDN', login, label, i) + ': ' + requestError());
-        MESSAGE 'EDN (' + login + ') Документ ' + id(i) + ' не помечен как обработанный: ' + requestError() NOWAIT;
+        IF NOT silent THEN
+            MESSAGE 'EDN (' + login + ') Документ ' + id(i) + ' не помечен как обработанный: ' + requestError() NOWAIT;
     } ELSE {
         logToFile('edi', confirmLog('EDN', login, label, i) + ': request succeeded');
     }
 }
 
+sendConfirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[30] label) {
+    sendConfirmDocument(i, login, password, url, label, NULL);
+}
+
+//URL текущего REST-приёма: веткам *TopByApi передаётся SOAP-адрес для SendDocument, а подтверждение прочтения идёт в REST
+currentUrlApiEDN = DATA LOCAL NESTED TEXT ();
+overSendConfirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, STRING[30] label, BOOLEAN silent) + {
+    IF provider == 'EDN' AND (useDocuway() OR currentUrlApiEDN()) THEN {
+        confirmHandled() <- TRUE;
+        sendConfirmDocument(i, login, password, (OVERRIDE currentUrlApiEDN(), urlApi(ednProfile(login)), url), label, silent);
+    }
+}
+
 //итог ветки приёма: сообщение отмечается обработанным и подтверждается провайдеру, если подтверждение не отключено
 confirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, BOOLEAN disableConfirmation) {
-    IF disableConfirmation THEN {
+    IF disableConfirmation OR confirmedDateTime(ediFile(id(i))) THEN {
         markEDIFile(id(i), TRUE, NULL);
     } ELSE {
         sendConfirmDocument(i, login, password, url, NULL);
@@ -242,6 +263,8 @@ confirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, B
 receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
     checkArchiveDir(archiveDir, login, provider);
     IF noArchiveDir() THEN RETURN;
+    TRY {
+    currentUrlApiEDN() <- url;
     TRY {
         IF login AND password THEN {
 
@@ -261,6 +284,8 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
                 //остаются от предыдущего профиля под теми же номерами строк: чужое тело не даёт скачать содержимое
                 data(INTEGER i) <- NULL;
                 receivedFileName(INTEGER i) <- NULL;
+                countSignatures(INTEGER i) <- NULL;
+                receiveSkipped(INTEGER i) <- NULL;
 
                 fillStartParams();
                 IF (GROUP SUM 1 IF documentType(INTEGER i)) > 0 THEN textMessage() <- CONCAT '\n', textMessage(), provider + '(' + login + ') Сообщений в очереди: ' + (GROUP SUM 1 IF documentType(INTEGER i));
@@ -295,18 +320,27 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
                         startReceiveResult();
                         processedEDIFile() <- NULL;
                         overReceiveMessagesEDN(i, login, password, url, archiveDir, disableConfirmation, provider);
-                        //не взятые ветками ЭДиН сообщения разбирает и снимает с очереди по сроку SOAP-проход
                         IF processedEDIFile() THEN {
-                            checkReceiveResult(i, login, provider);
+                            IF confirmOnReceive(ednProfile(login)) THEN
+                                confirmMessageOnReceive(i, login, password, (OVERRIDE url(ednProfile(login)), url), provider, disableConfirmation);
                         } ELSE {
-                            receiveSkipped(i) <- TRUE;
+                            beforeOverReceiveMessages(i, login, archiveDir);
+                            IF confirmOnReceive(ednProfile(login)) THEN
+                                confirmMessageOnReceive(i, login, password, (OVERRIDE url(ednProfile(login)), url), provider, disableConfirmation);
+                            TRY {
+                                skipImportOrders() <- TRUE;
+                                overReceiveMessages(i, login, password, (OVERRIDE url(ednProfile(login)), url), archiveDir, disableConfirmation, provider);
+                            } FINALLY {
+                                skipImportOrders() <- NULL;
+                            }
                         }
+                        checkReceiveResult(i, login, provider);
                     }
                 }
 
                 IF NOT disableConfirmation THEN
-                    FOR documentType(INTEGER i) AND NOT receiveSkipped(i) AND EDIFile f = ediFile(id(i)) AND NOT processedDateTime(f) AND outdated(f) DO TRY {
-                        sendConfirmDocument(i, login, password, url, 'unprocessed expired');
+                    FOR documentType(INTEGER i) AND NOT receiveSkipped(i) AND EDIFile f = ediFile(id(i)) AND NOT processedDateTime(f) AND NOT confirmedDateTime(f) AND outdated(f) DO TRY {
+                        sendConfirmDocument(i, login, password, url, 'unprocessed expired', TRUE);
                         IF NOT requestError() THEN {
                             markEDIFile(id(i), NULL, TRUE);
                             messagesExpired() <- messagesExpired() + 1;
@@ -329,6 +363,9 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
         logToFile('edi', CONCAT '\n', provider + ' (' + login + ') error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException() IF enableJavaStackEDN(), lsfStackTraceCaughtException());
         MESSAGE provider + '(' + login + ') Сообщения не получены. Обратитесь к администратору' NOWAIT;
     }
+    } FINALLY {
+        currentUrlApiEDN() <- NULL;
+    }
 }
 
 receiveMessagesEDNApi () {
@@ -337,6 +374,8 @@ receiveMessagesEDNApi () {
             lockEDN(login(p));
             IF lockResultEDN() THEN {
                 TRY {
+                    newNS() <- NULL;
+                    overReceiveMessagesEDN(p);
                     receiveMessagesEDN(login(p), password(p), urlApi(p), archiveDirEDN(), disableConfirmationEDN(), 'EDN');
                 } FINALLY {
                     unlockEDN(login(p));
@@ -386,8 +425,10 @@ overReceiveMessagesEDN(INTEGER i, STRING[100] login, STRING[100] password, TEXT 
 
 //порядок как в receiveEDN: сначала ветки ЭДиН (заказы в формате docuway), остальное разбирают ветки СТТ
 overProcessEDIFile(EDIFile f, INTEGER i) + {
-    IF useDocuway() THEN {
-        FOR EDNProfile p == profile(f) DO {
+    FOR EDNProfile p == profile(f) DO {
+        overReceiveMessagesEDN(p);
+        IF useDocuway() THEN {
+            skipImportOrders() <- TRUE;
             headersEDN('Authorization') <- 'Basic ' + encodeText(login(p) + ':' + password(p), 'base64');
             overReceiveMessagesEDN(i, login(p), password(p), urlApi(p), archiveDir(p), disableConfirmation(p), provider(p));
         }
@@ -402,10 +443,9 @@ receiveEDN 'Получить сообщения' () {
     IF isServer() THEN {
         IF useDocuway() THEN {
             receiveMessagesEDNApi();
-            skipImportOrders() <- TRUE;
+        } ELSE {
+            receiveMessagesEDN();
         }
-        receiveMessagesEDN();
-        skipImportOrders() <- NULL;
     }
 }
 

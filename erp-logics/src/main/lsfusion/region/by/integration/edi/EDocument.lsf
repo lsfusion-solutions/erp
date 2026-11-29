@@ -371,6 +371,9 @@ signAndSendBlrapnReceiverEDI 'Подписать и отправить изве�
 
 @openRawData(EDocumentMessage,m,eDocuments);
 
+//подписание входящего документа получателем читает XML по archivePath(d) — не удалять запись журнала до подписания или отмены
+skipClear(EDIFile f) += WHEN f IS EDIFile AND (GROUP MAX EDocument d IF archiveFile(d) == f AND importedReceiver(d) AND NOT exportedReceiver(d) AND NOT isCancel(d)) THEN TRUE;
+
 signAndSendReceiver 'Подписать и отправить (получатель)'  ABSTRACT LIST (EDocument);
 signAndSendReceiverEDI 'Подписать и отправить (получатель)'() {
     IF askPasswordEDSService() AND NOT passwordEDSService() THEN {

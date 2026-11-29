@@ -739,10 +739,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                     blrapn(ec) <- STRING[14](resultMilliseconds());
                                     logToFile('edi', provider + ' SendECreditNote ' + actDifNumber(ec) + ' request succeeded');
                                     //извещение уже отправлено, поэтому подтверждаем до сохранения: при повторной обработке оно ушло бы снова
-                                    IF NOT disableConfirmation AND NOT useV2(provider) THEN {
-                                        sendConfirmMessage(i, login, password, url, provider, NULL, NULL);
-                                        IF NOT requestError() THEN markEDIFile(id(i), NULL, TRUE);
-                                    }
+                                    confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation, NULL);
                                     NEWSESSION NESTED LOCAL {
                                         exportedBlrapnCustomer(ec) <- TRUE;
                                         NEW em = ECreditNoteMessage {
