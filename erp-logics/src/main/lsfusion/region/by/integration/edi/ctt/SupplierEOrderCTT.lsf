@@ -8,7 +8,7 @@ NAMESPACE EDI;
 
 documentId = DATA STRING (Sale.UserOrder) INDEXED;
 saleUserOrderByDocumentId (STRING docId) = GROUP MAX Sale.UserOrder o BY documentId(o);
-isOwnOrderFileV2 (STRING docType, STRING docId) += WHEN lower(docType) == 'ordrsp' AND saleUserOrderByDocumentId(docId) THEN TRUE;
+isOwnOrderFileV2 (STRING docType, STRING docId) += WHEN docType IS STRING AND lower(docType) == 'ordrsp' AND saleUserOrderByDocumentId(docId) THEN TRUE;
 
 parseOrders(INTEGER i, STRING[100] login, STRING[100] provider) + {
     IF currentDocId() THEN {
@@ -232,10 +232,10 @@ acceptEOrderV2 'Принять' (Sale.UserOrder o) {
     IF isServer() THEN NEWSESSION {
         IF NOT documentId(o) THEN {
             MESSAGE 'Заказ ' + (OVERRIDE orderDocumentNumber(o), number(o)) + ': документ не получен через API V2' NOWAIT;
-        } ELSE IF NOT ordrspDraft(o) THEN {
-            MESSAGE 'Черновик ответа не создан: сначала нажмите «Обработать»' NOWAIT;
         } ELSE IF exported(o) THEN {
             MESSAGE 'Ответ на заказ уже отправлен';
+        } ELSE IF NOT ordrspDraft(o) THEN {
+            MESSAGE 'Черновик ответа не создан: сначала нажмите «Обработать»' NOWAIT;
         } ELSE IF NOT profile(supplier(o)) THEN {
             logToFile('edi', 'TopBy AcceptEOrder V2: не задан профиль СТТ для ' + name(supplier(o)));
             MESSAGE 'Не задан профиль СТТ для ' + name(supplier(o)) NOWAIT;
@@ -290,6 +290,8 @@ acceptEOrderV2 'Принять' (Sale.UserOrder o) {
                             logToFile('edi', 'TopBy (' + loginProfile(supplier(o)) + ') AcceptEOrder V2 ' + orderDocumentNumber(o) + ' request succeeded');
                             MESSAGE 'Ответ на заказ ' + orderDocumentNumber(o) + ' выгружен (V2)' NOWAIT;
                             exported(o) <- TRUE;
+                            //черновик нужен только до отправки ответа
+                            ordrspDraft(o) <- NULL;
                         }
                     }
                     APPLY;

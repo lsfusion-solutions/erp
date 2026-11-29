@@ -89,10 +89,15 @@ FORM edocument
 
 beforeOverReceiveMessages(INTEGER i, STRING[100] login, STRING[100] archiveDir) + {
     IF extract(ednProfile(login)) AND NOT skipUnzip(ednProfile(login)) THEN {
-        IF archiveDir AND data(i) AND ediFile(id(i)) AND NOT receivedDir(ediFile(id(i))) THEN {
-            TRY { mkdir(receivedDir(archiveDir)); }
-            WRITE data(i) TO receivedDir(archiveDir) + '/' + (OVERRIDE receivedFileName(ediFile(id(i))), id(i));
+        //распакованное содержимое лежит рядом с исходным сообщением; без папки сообщение не обрабатывается
+        LOCAL dir = STRING ();
+        dir() <- OVERRIDE receivedDir(ediFile(id(i))), (receivedDir(archiveDir) IF trim(archiveDir) != '');
+        IF NOT dir() THEN {
+            checkArchiveDir(archiveDir, login, 'EDN');
+            throwException(CONCAT ' ', 'EDN', '(' + login + ')', 'не задана папка принятых сообщений, сообщение', id(i), 'не обработано');
         }
+        IF data(i) AND ediFile(id(i)) AND NOT receivedDir(ediFile(id(i))) THEN
+            writeArchiveFile(data(i), dir(), dir() + '/' + (OVERRIDE receivedFileName(ediFile(id(i))), id(i)));
         unzipped(STRING[100] s) <- NULL;
         //считаем до распаковки: в распакованный документ подписи не попадают
         signatureContent(INTEGER s) <- NULL;
@@ -104,11 +109,8 @@ beforeOverReceiveMessages(INTEGER i, STRING[100] login, STRING[100] archiveDir) 
             data(i) <- XMLFILE(unzipped(s));
         }
         receivedFileName(i) <- id(i) + '_extracted';
-        IF archiveDir THEN {
-            TRY { mkdir((OVERRIDE receivedDir(ediFile(id(i))), receivedDir(archiveDir))); }
-            WRITE data(i) TO receivedPath(archiveDir, i);
-            markExtractedEDIFile(id(i), receivedFileName(i), receivedDir(archiveDir));
-        }
+        writeArchiveFile(data(i), dir(), dir() + '/' + receivedFileName(i));
+        markExtractedEDIFile(id(i), receivedFileName(i), dir());
     }
 }
 
@@ -197,12 +199,17 @@ FORM getDocumentsEDN
 overReceiveMessagesEDN ABSTRACT LIST (INTEGER, STRING[100], STRING[100], TEXT, STRING[100], BOOLEAN, STRING[100]);
 
 //содержимое сообщения формата docuway провайдер отдаёт отдельным запросом; при приёме оно складывается
-//в очередь, поэтому обработка (в том числе повторная из журнала) к провайдеру не обращается
+//в архив, поэтому обработка (в том числе повторная из журнала) к провайдеру не обращается;
+//тело ответа с ошибкой не должно попасть в архив как содержимое документа
 fillContentEDN (INTEGER i, TEXT url) {
     IF NOT data(i) THEN {
+        xmlFile() <- NULL;
         EXTERNAL HTTP GET url + '/documents/' + id(i) + '/content' HEADERS headersEDN TO xmlFile;
-        data(i) <- xmlFile();
-        receivedFileName(i) <- OVERRIDE receivedFileName(i), downloadFileName(i);
+        IF statusHttp() == 200 THEN {
+            data(i) <- xmlFile();
+            receivedFileName(i) <- OVERRIDE receivedFileName(i), downloadFileName(i);
+        } ELSE
+            logToFile('edi', 'EDN Download content ' + id(i) + ': неожиданный ответ ' + statusHttp());
     }
 }
 
@@ -233,6 +240,8 @@ confirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, B
 }
 
 receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
+    checkArchiveDir(archiveDir, login, provider);
+    IF noArchiveDir() THEN RETURN;
     TRY {
         IF login AND password THEN {
 
@@ -249,6 +258,9 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
             } ELSE {
                 IMPORT getDocumentsEDN JSON FROM sendRequestEDIResponse();
                 documentDate(INTEGER r) <- DATETIME(processedDateTime(r));
+                //остаются от предыдущего профиля под теми же номерами строк: чужое тело не даёт скачать содержимое
+                data(INTEGER i) <- NULL;
+                receivedFileName(INTEGER i) <- NULL;
 
                 fillStartParams();
                 IF (GROUP SUM 1 IF documentType(INTEGER i)) > 0 THEN textMessage() <- CONCAT '\n', textMessage(), provider + '(' + login + ') Сообщений в очереди: ' + (GROUP SUM 1 IF documentType(INTEGER i));
@@ -256,8 +268,11 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
 
                 FOR documentType(INTEGER i) DO {
                     receivedFileName(i) <- downloadFileName(i);
-                    IF data(ediFile(id(i))) THEN {
-                        data(i) <- XMLFILE(data(ediFile(id(i))));
+                    //уже сохранённый в архив файл повторно не скачивается
+                    receivedFile() <- NULL;
+                    IF ediFile(id(i)) THEN readReceivedFile(ediFile(id(i)));
+                    IF receivedFile() THEN {
+                        data(i) <- XMLFILE(receivedFile());
                     } ELSE {
                         TRY {
                             fillContentEDN(i, url);
@@ -268,17 +283,24 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
                 }
 
                 registerEDIFiles(login, archiveDir, provider);
+                IF registerEDIFilesFailed() THEN RETURN;
 
                 FOR documentType(INTEGER i) ORDER documentDate(i), i DO {
                     logToFile('edi', provider + ' (' + login + ') Check Message type:' + documentType(i) + ' id:' + id(i));
-                    startReceiveResult();
-                    processedEDIFile() <- NULL;
-                    overReceiveMessagesEDN(i, login, password, url, archiveDir, disableConfirmation, provider);
-                    //не взятые ветками ЭДиН сообщения разбирает и снимает с очереди по сроку SOAP-проход
-                    IF processedEDIFile() THEN {
-                        checkReceiveResult(i, login, provider);
-                    } ELSE {
+                    IF NOT data(i) THEN {
+                        //содержимое не получено: сообщение остаётся в очереди провайдера до следующего приёма
+                        logToFile('edi', provider + ' (' + login + ') Message ' + id(i) + ' skipped: content not received');
                         receiveSkipped(i) <- TRUE;
+                    } ELSE {
+                        startReceiveResult();
+                        processedEDIFile() <- NULL;
+                        overReceiveMessagesEDN(i, login, password, url, archiveDir, disableConfirmation, provider);
+                        //не взятые ветками ЭДиН сообщения разбирает и снимает с очереди по сроку SOAP-проход
+                        IF processedEDIFile() THEN {
+                            checkReceiveResult(i, login, provider);
+                        } ELSE {
+                            receiveSkipped(i) <- TRUE;
+                        }
                     }
                 }
 

@@ -162,7 +162,6 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                             dateSenderCancel(ed) <- blrdocMsgDateTime();
                             exportedBlrapnReceiver(ed) <- NULL;
                         } ELSE {
-                            xmlFile(ed) <- data(i);
                             numberSender(ed) <- blrdocMessageID();
                             dateSender(ed) <- blrdocMsgDateTime();
                             archiveFile(ed) <- ediFile(id(i));
@@ -171,7 +170,6 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                         importedSender(ed) <- TRUE WHERE blrdocMsgReceiverID() == blrdocSenderGLN();
                         importedReceiver(ed) <- TRUE WHERE blrdocMsgReceiverID() == blrdocReceiverGLN();
                         id(ed) <- blrdocSenderGLN() + '/' + blrdocDocumentID();
-                        xmlFile(ed) <- data(i) IF NOT isCancel();
                         numberSender(ed) <- blrdocMessageID() IF NOT isCancel();
                         dateSender(ed) <- blrdocMsgDateTime() IF NOT isCancel();
                         numberSenderCancel(ed) <- blrdocMessageID() IF isCancel();
@@ -926,13 +924,17 @@ signAndSendReceiverEDocument (EDocument ed, STRING[100] login, STRING[100] passw
                     IF NOT isCancel(ed) THEN {
                         LOCAL error = TEXT();
                         error() <- '';
-                        IF NOT xmlFile(ed) THEN error() <- error() + 'EDocument ' + documentID(ed) + ': Отсутствует в базе xml файл от отправителя\n';
+                        //файл отправителя хранится в архиве; тело в БД — только у документов, принятых до перехода на архив
+                        LOCAL senderFile = FILE();
+                        readArchiveFile(archivePath(ed));
+                        senderFile() <- OVERRIDE receivedFile(), FILE(xmlFile(ed));
+                        IF NOT senderFile() THEN error() <- error() + 'EDocument ' + documentID(ed) + ': не найден xml файл от отправителя' + (OVERRIDE ' в архиве ' + archivePath(ed), '') + '\n';
 
                         IF error() == '' THEN {
                             LOCAL contentSubXML = FILE();
                             exportBlrdocDateTime() <- currentDateTimeMillis();
                             toMilliseconds(exportBlrdocDateTime());
-                            fileToString(FILE(xmlFile(ed)),'UTF-8');
+                            fileToString(senderFile(),'UTF-8');
                             resultString() <- replace(resultString(),(CONCAT '','<MessageID>',numberSender(ed)),(CONCAT '','<MessageID>',STRING[35](resultMilliseconds())));
                             resultString() <- replace(resultString(),(CONCAT '','<MsgDateTime>',toChar(dateSender(ed),'YYYYMMDDHH24MISS')),(CONCAT '','<MsgDateTime>',toChar(exportBlrdocDateTime(),'YYYYMMDDHH24MISS')));
                             resultString() <- replace(resultString(),(CONCAT '','<MsgSenderID>',glnSender(ed)),(CONCAT '','<MsgSenderID>',glnReceiver(ed)));

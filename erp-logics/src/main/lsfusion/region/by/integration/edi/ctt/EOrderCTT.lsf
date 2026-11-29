@@ -54,7 +54,7 @@ orderOrderArchiveFileV2 (STRING[100] s) = CASE
     ELSE 1;
 
 isOwnOrderFileV2 = ABSTRACT CASE BOOLEAN (STRING, STRING);
-isOwnOrderFileV2 (STRING docType, STRING docId) += WHEN (lower(docType) == 'orders' OR lower(docType) == 'corders') AND eOrderByDocumentId(docId) THEN TRUE;
+isOwnOrderFileV2 (STRING docType, STRING docId) += WHEN docType IS STRING AND (lower(docType) == 'orders' OR lower(docType) == 'corders') AND eOrderByDocumentId(docId) THEN TRUE;
 
 resolveDocumentIdV2 (EOrder o, LegalEntity le, STRING[100] provider) {
     LOCAL response = FILE ();
@@ -96,6 +96,8 @@ markOrdersAsReadV2 (LegalEntity le, STRING docId, STRING[100] provider) {
 }
 
 receiveEOrdersV2 (LegalEntity le, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
+    checkArchiveDir(archiveDir, loginProfile(le), provider);
+    IF noArchiveDir() THEN RETURN;
     IF loginProfile(le) AND password(profile(le)) AND url(profile(le)) THEN {
         LOCAL response = FILE ();
         TRY {
@@ -167,6 +169,11 @@ receiveEOrdersV2 (LegalEntity le, STRING[100] archiveDir, BOOLEAN disableConfirm
                                             id(i) <- receivedFileName(i);
                                             parseDocumentDateV2(i);
                                             registerEDIFileV2(i, profile(le), archiveDir, provider);
+                                            //без файла в архиве приём профиля останавливается до веток и markAsRead
+                                            IF registerEDIFilesFailed() THEN {
+                                                currentDocId() <- NULL;
+                                                RETURN;
+                                            }
                                             IF NOT ediFile(id(i)) OR NOT processedDateTime(ediFile(id(i))) THEN {
                                                 startReceiveResult();
                                                 overReceiveMessages(i, loginProfile(le), password(profile(le)), url(profile(le)), archiveDir, disableConfirmation, provider);

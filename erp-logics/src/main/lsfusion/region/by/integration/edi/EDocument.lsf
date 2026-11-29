@@ -366,12 +366,17 @@ signAndSendBlrapnReceiverEDI 'Подписать и отправить изве�
         MESSAGE 'Не выбрано ни одного документа';
 }
 
+//стоит сделать отдельные свойства для PDF отправителя и получателя
+@openRawData(EDocument,d,eDocuments);
+
+@openRawData(EDocumentMessage,m,eDocuments);
+
 signAndSendReceiver 'Подписать и отправить (получатель)'  ABSTRACT LIST (EDocument);
 signAndSendReceiverEDI 'Подписать и отправить (получатель)'() {
     IF askPasswordEDSService() AND NOT passwordEDSService() THEN {
         DIALOG passwordEDSService DO {} ELSE { BREAK; };
     }
-    FOR in(EDocument d) AND (xmlFile(d) OR useV2(receiver(d))) DO {
+    FOR in(EDocument d) AND (archivePath(d) OR xmlFile(d) OR useV2(receiver(d))) DO {
         IF EDIProviderDocument(sender(d), receiver(d)) THEN
             signAndSendReceiver(d);
         ELSE
@@ -408,8 +413,3 @@ DESIGN eDocuments {
         }
     }
 }
-
-//стоит сделать отдельные свойства для PDF отправителя и получателя
-@openRawData(EDocument,d,eDocuments);
-
-@openRawData(EDocumentMessage,m,eDocuments);

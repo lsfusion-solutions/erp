@@ -231,14 +231,15 @@ profileLogin(EDIFile f) += login(profileV2(f));
 
 //V2: каждый файл архива — отдельная запись журнала (на один документ их несколько);
 //ключ — id документа + '_' + имя файла. id(i) к моменту вызова подменён на ключ файла,
-//исходный id документа сохраняется в currentDocId
+//исходный id документа сохраняется в currentDocId; при ошибке записи в архив или регистрации — registerEDIFilesFailed()
 registerEDIFileV2 (INTEGER i, Profile p, STRING[100] archiveDir, STRING[100] provider) {
+    registerEDIFilesFailed() <- NULL;
     TRY {
         NEWSESSION NESTED LOCAL {
             FOR EDIFile f = ediFile(id(i)) DO {
                 lastReceivedDateTime(f) <- currentDateTime();
                 IF NOT documentDate(f) AND documentDate(i) THEN documentDate(f) <- documentDate(i);
-                IF data(i) AND NOT data(f) AND NOT processedDateTime(f) AND NOT outdated(f) THEN
+                IF data(i) AND NOT receivedDir(f) AND NOT data(f) AND NOT processedDateTime(f) THEN
                     fillEDIFile(f, i, archiveDir);
             }
             IF NOT ediFile(id(i)) THEN {
@@ -254,11 +255,18 @@ registerEDIFileV2 (INTEGER i, Profile p, STRING[100] archiveDir, STRING[100] pro
             }
             APPLY NESTED LOCAL;
         }
+        IF canceled() THEN {
+            logToFile('edi', provider + ' (' + login(p) + ') Register V2 file ' + id(i) + ' failed: ' + applyMessage());
+            registerEDIFilesFailed() <- TRUE;
+        }
     } CATCH {
         logToFile('edi', CONCAT '\n', provider + ' (' + login(p) + ') Register V2 file ' + id(i) + ' error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException(), lsfStackTraceCaughtException());
         //прерывание пользователем должно останавливать весь приём, а не только регистрацию
         IF isSubstring(messageCaughtException(), 'interrupted') THEN throwException(messageCaughtException());
+        registerEDIFilesFailed() <- TRUE;
     }
+    IF registerEDIFilesFailed() THEN
+        MESSAGE provider + ' (' + login(p) + ') Сообщения не обработаны: ошибка записи в папку архива или регистрации в журнале (см. лог edi)' NOWAIT;
 }
 
 //обработка V2-записи из журнала: тело из записи, id документа — из documentIdV2;
@@ -281,6 +289,11 @@ processEDIFileV2 (EDIFile f) + {
             MESSAGE 'Не найдено тело сообщения ' + id(f) + (OVERRIDE ' в файле ' + receivedPath(f), '') NOWAIT;
             RETURN;
         }
+        IF NOT receivedDir(f) THEN {
+            checkArchiveDir(archiveDirTopBy(), login(profileV2(f)), 'TopBy');
+            IF noArchiveDir() THEN RETURN;
+            archiveEDIFile(f, data(0), receivedDir(archiveDirTopBy()));
+        }
         TRY {
             overReceiveMessages(0, login(profileV2(f)), password(profileV2(f)), url(profileV2(f)), STRING[100](OVERRIDE receivedDir(f), archiveDirTopBy()), TRUE, 'TopBy');
         } FINALLY {
@@ -296,6 +309,8 @@ processEDIFileV2 (EDIFile f) + {
 
 overImportEInvoices ABSTRACT LIST (LegalEntity, STRING);
 receiveMessagesV2 (LegalEntity le, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
+    checkArchiveDir(archiveDir, loginProfile(le), provider);
+    IF noArchiveDir() THEN RETURN;
     IF loginProfile(le) AND password(profile(le)) AND url(profile(le)) THEN {
         LOCAL response = FILE ();
         TRY {
@@ -364,6 +379,11 @@ receiveMessagesV2 (LegalEntity le, STRING[100] archiveDir, BOOLEAN disableConfir
                                             id(i) <- receivedFileName(i);
                                             parseDocumentDateV2(i);
                                             registerEDIFileV2(i, profile(le), archiveDir, provider);
+                                            //без файла в архиве приём профиля останавливается до веток
+                                            IF registerEDIFilesFailed() THEN {
+                                                currentDocId() <- NULL;
+                                                RETURN;
+                                            }
                                             //повторный приём окна V2 не обрабатывает уже обработанные файлы:
                                             //иначе сбрасываются exported* и уходят парные извещения
                                             IF NOT ediFile(id(i)) OR NOT processedDateTime(ediFile(id(i))) THEN {
