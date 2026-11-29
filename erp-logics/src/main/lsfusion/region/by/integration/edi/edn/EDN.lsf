@@ -104,19 +104,23 @@ beforeOverReceiveMessages(INTEGER i, STRING[100] login, STRING[100] archiveDir) 
         }
         IF data(i) AND ediFile(id(i)) AND NOT receivedDir(ediFile(id(i))) THEN
             writeArchiveFile(data(i), dir(), dir() + '/' + (OVERRIDE receivedFileName(ediFile(id(i))), id(i)));
+        document() <- NULL;
         unzipped(STRING[100] s) <- NULL;
         //считаем до распаковки: в распакованный документ подписи не попадают
         signatureContent(INTEGER s) <- NULL;
         IMPORT edocument FROM data(i);
         countSignatures(i) <- OVERRIDE (GROUP SUM 1 IF signatureContent(INTEGER s)), 0;
-        unzipping() <- file(document(), 'zip');
-        makeUnzipFile();
-        FOR unzipped(STRING[100] s) DO {
-            data(i) <- XMLFILE(unzipped(s));
+        //неконвертные сообщения ЭДиН (<Document-Envelope> и др.) приходят готовым XML без тега <document>
+        IF document() THEN {
+            unzipping() <- file(document(), 'zip');
+            makeUnzipFile();
+            FOR unzipped(STRING[100] s) DO {
+                data(i) <- XMLFILE(unzipped(s));
+            }
+            receivedFileName(i) <- id(i) + '_extracted';
+            writeArchiveFile(data(i), dir(), dir() + '/' + receivedFileName(i));
+            markExtractedEDIFile(id(i), receivedFileName(i), dir());
         }
-        receivedFileName(i) <- id(i) + '_extracted';
-        writeArchiveFile(data(i), dir(), dir() + '/' + receivedFileName(i));
-        markExtractedEDIFile(id(i), receivedFileName(i), dir());
     }
 }
 

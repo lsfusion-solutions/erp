@@ -1123,6 +1123,13 @@ signAndSendReceiverEDocumentV2(EDocument d, LegalEntity le, STRING[100] outputDi
     }
 }
 
+//подписание входящего документа получателем по SOAP читает XML по archivePath(d) — не удалять запись журнала до подписания или отмены
+skipClear(EDIFile f) += WHEN f IS EDIFile AND (GROUP MAX EDocument d IF archiveFile(d) = f
+    AND (profile(f) IS TopByProfile OR (NOT profile(f) AND EDIProviderDocument(sender(d), receiver(d)) = EDIProvider.topBy))
+    AND (NOT EDIProviderDocument(sender(d), receiver(d)) OR EDIProviderDocument(sender(d), receiver(d)) = EDIProvider.topBy)
+    AND NOT useV2(sender(d)) AND (route(d) = EDocumentRoute.route0 OR route(d) = EDocumentRoute.route2)
+    AND importedReceiver(d) AND NOT exportedReceiver(d) AND NOT isCancel(d)) THEN TRUE;
+
 signAndSendReceiver(EDocument d) + {
     IF EDIProviderDocument(sender(d), receiver(d)) == EDIProvider.topBy THEN {
         newNS() <- TRUE;
