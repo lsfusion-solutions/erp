@@ -15,6 +15,7 @@ import lsfusion.server.data.value.DataObject;
 import lsfusion.server.data.value.ObjectValue;
 import lsfusion.server.language.ScriptingErrorLog;
 import lsfusion.server.language.ScriptingLogicsModule;
+import lsfusion.server.language.action.LA;
 import lsfusion.server.language.property.LP;
 import lsfusion.server.logics.BusinessLogics;
 import lsfusion.server.logics.action.controller.stack.ExecutionStack;
@@ -358,14 +359,13 @@ public class SendSalesEquipmentServer {
 
     public static void succeedExtraCheckZReport(BusinessLogics BL, EquipmentServer server, ExecutionStack stack, Set<String> idZReportSet) throws SQLException {
         if (zReportLM != null) {
-            try {
+            //all the Z reports are marked in one session instead of a session for each Z report
+            try (DataSession session = server.createSession()) {
+                LA<?> succeedExtraCheckAction = zReportLM.findAction("succeedExtraCheck[STRING]");
                 for (String idZReport : idZReportSet) {
-                    try (DataSession session = server.createSession()) {
-                        zReportLM.findProperty("succeededExtraCheck[ZReport]").change(true, session, (DataObject) zReportLM.findProperty("zReport[STRING[100]]").readClasses(session, new DataObject(idZReport)));
-                        session.applyException(BL, stack);
-                    }
+                    succeedExtraCheckAction.execute(session, stack, new DataObject(idZReport));
                 }
-
+                session.applyException(BL, stack);
             } catch (ScriptingErrorLog.SemanticErrorException | SQLHandledException e) {
                 throw Throwables.propagate(e);
             }
