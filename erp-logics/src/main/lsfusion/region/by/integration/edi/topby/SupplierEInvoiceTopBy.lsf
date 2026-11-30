@@ -3,6 +3,7 @@ MODULE SupplierEInvoiceTopBy;
 REQUIRE EInvoiceTopBy, SupplierEInvoiceTopByApi, EInvoiceEDSTopBy;
 
 signAndSendSupplierEInvoiceV2 ABSTRACT LIST (EInvoice, LegalEntity, STRING[100], STRING[100]);
+signAndSendSupplierCancelEDIV2 ABSTRACT LIST (EInvoice, LegalEntity, STRING[100], STRING[100]);
 signAndSendSupplier(EInvoice e) + {
     IF EDIProviderInvoice(customer(e), supplier(e)) == EDIProvider.topBy AND NOT skipSendSupplier(e) THEN {
         newNS() <- TRUE;
@@ -10,7 +11,11 @@ signAndSendSupplier(EInvoice e) + {
             MESSAGE 'Накладная (поставщик) уже отправлена';
         ELSE {
             IF useV2TopBy() THEN {
-                signAndSendSupplierEInvoiceV2(e, supplier(e), (OVERRIDE overInvoiceOutputDirTopBy(e), outputDirTopBy()), 'TopBy');
+                IF isCancel(e) THEN {
+                    signAndSendSupplierCancelEDIV2(e, supplier(e), (OVERRIDE overInvoiceOutputDirTopBy(e), outputDirTopBy()), 'TopBy');
+                } ELSE {
+                    signAndSendSupplierEInvoiceV2(e, supplier(e), (OVERRIDE overInvoiceOutputDirTopBy(e), outputDirTopBy()), 'TopBy');
+                }
             } ELSE {
                 IF isTN2(e) THEN {
                     signAndSendSupplierEInvoiceTN2(e, loginProfileTopBy(supplier(e)), passwordProfileTopBy(supplier(e)), urlProfileTopBy(supplier(e)), (OVERRIDE overInvoiceOutputDirTopBy(e), outputDirTopBy()), 'TopBy');
@@ -161,7 +166,7 @@ signAndSendSupplierEInvoiceV2 (EInvoice ei, LegalEntity le, STRING[100] outputDi
     }
 }
 
-signAndSendSupplierCancelEDIV2 (EInvoice ei, LegalEntity le, STRING[100] outputDir, STRING[100] provider) {
+signAndSendSupplierCancelEDIV2 (EInvoice ei, LegalEntity le, STRING[100] outputDir, STRING[100] provider) + {
     LOCAL result = FILE ();
     LOCAL ewaybill = FILE ();
 
@@ -238,24 +243,18 @@ signAndSendSupplierCancelEDIV2 (EInvoice ei, LegalEntity le, STRING[100] outputD
                         TRY { mkdir(sentDirV2(outputDir)); }
                         WRITE ewaybill() TO sentPathV2(outputDir, exportDateTime());
                     }
+
+                    APPLY NESTED LOCAL;
+                    IF canceled() THEN {
+                        logToFile('edi', provider + ' (' + loginProfile(le) + ') SendEInvoiceCancel V2: apply canceled ' + applyMessage());
+                    }
                 }
             }
-        }
-
-        APPLY NESTED LOCAL;
-        IF canceled() THEN {
-            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendEInvoiceCancel V2: apply canceled ' + applyMessage());
         }
     } CATCH {
         logToFile('edi', CONCAT '\n', provider + ' (' + loginProfile(le) + ') error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException(), lsfStackTraceCaughtException());
         importRequestResult(result(), statusHttp());
         MESSAGE 'Накладная не выгружена:\n' + requestError() NOWAIT;
-    }
-}
-
-signAndSendSupplierCancelV2 (EInvoice e) + {
-    IF EDIProviderInvoice(customer(e), supplier(e)) == EDIProvider.topBy AND NOT skipSendSupplier(e) THEN {
-        signAndSendSupplierCancelEDIV2(e, supplier(e), (OVERRIDE overInvoiceOutputDirTopBy(e), outputDirTopBy()), 'TopBy');
     }
 }
 

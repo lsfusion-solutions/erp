@@ -68,7 +68,6 @@ signAndSendSupplierEDI 'Подписать и отправить (поставщ
 }
 
 skipCheckImportedSupplier = DATA BOOLEAN ();
-signAndSendSupplierCancelV2 ABSTRACT LIST (EInvoice);
 signAndSendSupplierCancelEDI 'Подписать и отправить отмену (поставщик)'() {
     IF askPasswordEDSService() THEN {
         DIALOG passwordEDSService DO {} ELSE { BREAK; };
@@ -80,9 +79,7 @@ signAndSendSupplierCancelEDI 'Подписать и отправить отме�
                     exportedSupplier(i) <- NULL WHERE exportedSupplier(i) AND NOT isCancel(i); //если оригинал отправлялся а отмена нет то нужно разрешить отправить отмену
                     isCancel(i) <- TRUE;
                     checkFieldsEInvoice(i);
-                    IF useV2(EDIProviderInvoice(customer(i), supplier(i))) THEN {
-                        signAndSendSupplierCancelV2(i);
-                    } ELSE signAndSendSupplier(i);
+                    signAndSendSupplier(i);
                 } ELSE
                     MESSAGE 'Не выбран EDI провайдер для накладной: ' + deliveryNoteNumber(i);
             } ELSE
