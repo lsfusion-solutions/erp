@@ -155,7 +155,8 @@ META defineInvoiceShipment(sign, stockProp, filter, NS)
     // Создание поставки на основе инвойса //
 
     backgroundShipped 'Цвет' (Invoice invoice) = RGB(255, 224, 255) IF invoice IS Invoice;
-    backgroundShipped (InvoiceDetail detail) = backgroundShipped(invoice(detail));
+    overBackgroundShipped = ABSTRACT CASE COLOR (InvoiceDetail);
+    backgroundShipped (InvoiceDetail detail) = OVERRIDE overBackgroundShipped(detail), backgroundShipped(invoice(detail));
 
     FORM shipmentInvoices 'Накладные'###sign
         OBJECTS s = LegalEntity PANEL
@@ -394,8 +395,8 @@ META defineInvoiceShipment(sign, stockProp, filter, NS)
         PROPERTIES(d) BEFORE deleteid SHOWIF showCreateShipment[Invoice](i) BACKGROUND backgroundShipped(i)
                       manufactureDate, expiryDate, shipmentSum
         PROPERTIES(d) BEFORE deleteid BACKGROUND backgroundShipped(i) shipmentPrice
-        PROPERTIES(d) READONLY shipped AFTER quantity(d) SHOWIF showShipment(i) BACKGROUND backgroundShipped(i)
-        PROPERTIES(d) READONLYIF readonlyShipmentQuantity(d) shipmentQuantity AFTER quantity(d) SHOWIF showShipmentQuantity(i) BACKGROUND backgroundShipped(i)
+        PROPERTIES(d) READONLY shipped AFTER quantity(d) SHOWIF showShipment(i) BACKGROUND backgroundShipped(d)
+        PROPERTIES(d) READONLYIF readonlyShipmentQuantity(d) shipmentQuantity AFTER quantity(d) SHOWIF showShipmentQuantity(i) BACKGROUND backgroundShipped(d)
     ;
     DESIGN userInvoice {
         headerCreateDocuments {
@@ -414,8 +415,8 @@ META defineInvoiceShipment(sign, stockProp, filter, NS)
         PROPERTIES(i) READONLY BACKGROUND backgroundShipped(i) shipmentQuantityInvoiceDetail, shipmentSumInvoiceDetail BEFORE orders(i)
         PROPERTIES(d) READONLY SHOWIF showCreateShipment(i) BACKGROUND backgroundShipped(i)
                       manufactureDate, expiryDate, shipmentPrice, shipmentSum
-        PROPERTIES(d) READONLY shipped AFTER quantity(d) SHOWIF showShipment(i) BACKGROUND backgroundShipped(i)
-        PROPERTIES(d) READONLY shipmentQuantity AFTER quantity(d) SHOWIF showCreateShipment(i) BACKGROUND backgroundShipped(i)
+        PROPERTIES(d) READONLY shipped AFTER quantity(d) SHOWIF showShipment(i) BACKGROUND backgroundShipped(d)
+        PROPERTIES(d) READONLY shipmentQuantity AFTER quantity(d) SHOWIF showCreateShipment(i) BACKGROUND backgroundShipped(d)
         FILTERGROUP filter11
                     FILTER 'Непоставленные товары' NOT shipped(d) == quantity (d) 'F10'  
     ;
