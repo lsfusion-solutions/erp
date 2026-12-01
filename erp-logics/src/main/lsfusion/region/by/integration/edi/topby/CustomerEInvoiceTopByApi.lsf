@@ -44,6 +44,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
     IF lower(documentType(i)) == 'blrdln' OR lower(documentType(i)) == 'blrwbl' THEN {
         TRY {
             skipInvoice() <- NULL;
+            retrySkipInvoice() <- NULL;
             overImportEInvoice(i);
             IF NOT skipInvoice() THEN {
                 IMPORT importEInvoice XML FROM data(i);
@@ -58,6 +59,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                 }
             } ELSE {
                 logToFile('edi', provider + ' (' + login + ') Import EInvoice ' + id(i) + ' skipped: ' + skipInvoice());
+                IF NOT retrySkipInvoice() THEN currentSkipReason() <- STRING[200](skipInvoice());
                 messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {
@@ -714,6 +716,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                             getSignedDocumentCustomer(provider, ec, contentSubXML(), NULL);
                             IF signError() THEN {
                                 logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' error: BLRAPN ' + actDifNumber(ec) + ' не подписан. Ошибка: ' + signError());
+                                eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                             }
                             ELSE IF signResult() THEN {
                                 LOCAL ixml = XMLFILE();
@@ -734,6 +737,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                 IF requestError() THEN {
                                     logToFile('edi', provider + ' SendECreditNote ' + actDifNumber(ec) + ': ' + requestError());
                                     MESSAGE provider + ' Акт приемки ' + actDifNumber(ec) + ' не выгружен: ' + requestError() NOWAIT;
+                                    eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                                 } ELSE {
                                     toMilliseconds(blrapnDateTime());
                                     blrapn(ec) <- STRING[14](resultMilliseconds());
@@ -768,6 +772,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                         APPLY NESTED LOCAL;
                                         IF canceled() THEN {
                                             logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' failed: ' + applyMessage());
+                                            currentSkipReason() <- STRING[200]('BLRAPN отправлено, сохранение отменено: ' + (OVERRIDE applyMessage(), ''));
                                             eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                                         } ELSE {
                                             markEDIFile(id(i), TRUE, NULL);
@@ -778,9 +783,11 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                 }
                             } ELSE {
                                 logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' error: BLRAPN ' + actDifNumber(ec) + ' не подписан: служба подписи не вернула ни результата, ни ошибки');
+                                eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                             }
                         } ELSE {
                             logToFile('edi', provider + ' Parse Message ' + id(i) + ' error: Alias or Password for EDSService not found');
+                            eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                         }
                     } ELSE {
                         NEWSESSION NESTED LOCAL {
@@ -811,9 +818,12 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                 }
                 ELSE {
                     logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' failed: ECreditNote ' + (OVERRIDE blradfActDifNumber(), 'NULL') + ' not found');
+                    eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                 }
             } ELSE {
                 logToFile('edi', CONCAT ' ', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' skipped:', 'act ' + (OVERRIDE blradfActDifNumber(), 'NULL'), 'addressed to ' + (OVERRIDE blradfMsgReceiverID(), 'NULL'), 'customer ' + (OVERRIDE blradfCustomerGLN(), 'NULL'), 'signatures ' + (OVERRIDE countSignatures(i), 0));
+                currentSkipReason() <- STRING[200]('addressed to ' + (OVERRIDE blradfMsgReceiverID(), 'supplier') + ', signatures ' + (OVERRIDE countSignatures(i), 0));
+                messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {
             logToFile('edi', CONCAT '\n', provider + ' Parse Message ' + id(i) + ' error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException(), lsfStackTraceCaughtException());
@@ -968,6 +978,7 @@ overReceiveBlrapn (ECreditNoteMessage m, STRING[100] login, STRING[100] password
                         disableConfirmation(m) <- TRUE;
                     } ELSE {
                         logToFile('edi', provider + ' (' + login + ') SendBlrapnECreditNote ' + actDifNumber(eCreditNote(m)) + ' request succeeded');
+                        autoBlrapnSent() <- TRUE;
                         //в сессии ветки: вложенная сессия не видит сообщение m, созданное веткой и ещё не сохранённое,
                         //поэтому eCreditNote(m) в ней пусто и запись не проходит по NONULL
                         exportedBlrapnCustomer(eCreditNote(m)) <- TRUE;

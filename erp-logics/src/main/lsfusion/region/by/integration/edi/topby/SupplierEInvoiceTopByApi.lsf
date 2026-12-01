@@ -49,9 +49,11 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                     }
                 } ELSE {
                     logToFile('edi', provider + ' (' + login + ') Import EInvoiceMessage ' + id(i) + ' failed: EInvoice ' + (OVERRIDE blrwbrDeliveryNoteNumber(), 'NULL') + ' not found');
+                    invoiceMessagesFailed() <- invoiceMessagesFailed() + 1;
                 }
             } ELSE {
                 logToFile('edi', provider + ' (' + login + ') Import EInvoice ' + id(i) + ' skipped: ' + skipBlrwbr());
+                currentSkipReason() <- STRING[200](skipBlrwbr());
                 messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {
@@ -104,9 +106,11 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                     }
                 } ELSE {
                     logToFile('edi', provider + ' (' + login + ') Import EInvoiceMessage ' + id(i) + ' failed: EInvoice ' + (OVERRIDE blrdnrDeliveryNoteNumber(), 'NULL') + ' not found');
+                    invoiceMessagesFailed() <- invoiceMessagesFailed() + 1;
                 }
             } ELSE {
                 logToFile('edi', provider + ' (' + login + ') Import EInvoice ' + id(i) + ' skipped: ' + skipBlrdnr());
+                currentSkipReason() <- STRING[200](skipBlrdnr());
                 messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {
@@ -427,6 +431,7 @@ overReceiveBlrapn (EInvoiceMessage m, STRING[100] login, STRING[100] password, T
             IF useV2(provider) THEN {
                 sendAutoBlrapn2651SupplierV2(eInvoice(m), provider);
                 IF sendBlrapnFault() THEN disableConfirmation(m) <- TRUE;
+                ELSE autoBlrapnSent() <- TRUE;
             } ELSE IF EDSServiceSupplier(provider, eInvoice(m)) THEN {
                 LOCAL contentSubXML = FILE();
                 blrapnDateTime() <- currentDateTimeMillis();
@@ -477,6 +482,7 @@ overReceiveBlrapn (EInvoiceMessage m, STRING[100] login, STRING[100] password, T
                         disableConfirmation(m) <- TRUE;
                     } ELSE {
                         logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice ' + deliveryNoteNumber(eInvoice(m)) + ' request succeeded');
+                        autoBlrapnSent() <- TRUE;
                         invoiceMessagesSucceeded() <- invoiceMessagesSucceeded() + 1;
                         //в сессии ветки: вложенная сессия не видит сообщение m, созданное веткой и ещё не сохранённое,
                         //поэтому eInvoice(m) в ней пусто и запись не проходит по NONULL

@@ -234,6 +234,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                     getSignedDocumentReceiver(provider, ed, contentSubXML(), NULL);
                                     IF signError() THEN {
                                         logToFile('edi', provider + ' (' + login + ') Import EDocument ' + id(i) + ' error: BLRAPN ' + documentID(ed) + ' не подписан. Ошибка: ' + signError());
+                                        eDocumentsFailed() <- eDocumentsFailed() + 1;
                                     }
                                     ELSE IF signResult() THEN {
                                         LOCAL ixml = XMLFILE();
@@ -254,6 +255,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                         IF requestError() THEN {
                                             logToFile('edi', provider + ' (' + login + ') SendBlrapnEDocument ' + documentID(ed) + ': ' + requestError());
                                             MESSAGE provider + ' (' + login + ') Извещение о прочтении отмены документа ' + documentID(ed) + ' не выгружено: ' + requestError() NOWAIT;
+                                            eDocumentsFailed() <- eDocumentsFailed() + 1;
                                         } ELSE {
                                             logToFile('edi', provider + ' (' + login + ') SendBlrapnEDocument ' + documentID(ed) + ' request succeeded');
                                             confirmMessage(i, login, password, url, provider, disableConfirmation);
@@ -275,9 +277,11 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                         }
                                     } ELSE {
                                         logToFile('edi', provider + ' (' + login + ') Import EDocument ' + id(i) + ' error: BLRAPN ' + documentID(ed) + ' не подписан: служба подписи не вернула ни результата, ни ошибки');
+                                        eDocumentsFailed() <- eDocumentsFailed() + 1;
                                     }
                                 } ELSE {
                                     logToFile('edi', provider + ' (' + login + ') Import EDocument ' + id(i) + ' error: не заданы параметры EDSService');
+                                    eDocumentsFailed() <- eDocumentsFailed() + 1;
                                 }
                             } ELSE {
                                 confirmMessage(i, login, password, url, provider, disableConfirmation);
@@ -289,6 +293,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                 }
             }  ELSE {
                 logToFile('edi', provider + ' (' + login + ') Import EDocument ' + id(i) + ' skipped: ' + skipBlrdoc());
+                currentSkipReason() <- 'skipped by filter';
                 messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {

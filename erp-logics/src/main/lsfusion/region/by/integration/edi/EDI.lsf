@@ -24,8 +24,9 @@ DESIGN options {
 }
 
 logStackForException 'Логировать Java Stack Trace' = DATA BOOLEAN ();
+repeatUnprocessedMinutes 'Интервал повторной обработки сообщений, мин (пусто - 15)' = DATA INTEGER () PREREAD;
 EXTEND FORM integrationData 
-    PROPERTIES logStackForException();
+    PROPERTIES() logStackForException, repeatUnprocessedMinutes;
 
 DESIGN integrationData {
     pane {
@@ -34,7 +35,8 @@ DESIGN integrationData {
             caption = 'EDI-провайдеры';
             NEW commonEdi {
                 caption = 'Общие настройки';
-                MOVE PROPERTY(logStackForException()); 
+                MOVE PROPERTY(logStackForException());
+                MOVE PROPERTY(repeatUnprocessedMinutes());
             }
         }
     }
@@ -252,8 +254,11 @@ referenceDocumentType 'Относится к' = DATA STRING (EDIFile);
 documentDate 'Дата документа' = DATA DATETIME (EDIFile);
 receivedDateTime 'Получен' = DATA DATETIME (EDIFile);
 lastReceivedDateTime 'Получен повторно' = DATA DATETIME (EDIFile);
+lastAttemptDateTime 'Последняя попытка' = DATA DATETIME (EDIFile);
 processedDateTime 'Обработан' = DATA DATETIME (EDIFile);
 confirmedDateTime 'Подтверждён' = DATA DATETIME (EDIFile);
+skipReason 'Причина пропуска' = DATA STRING[200] (EDIFile) CHARWIDTH 30;
+countSignatures = DATA INTEGER (EDIFile);
 //тело в БД есть только у записей, принятых до перехода на хранение файлов в папке архива
 data = DATA FILE (EDIFile);
 receivedDir = DATA STRING (EDIFile);
@@ -276,8 +281,8 @@ clearApplicationLog () + {
         data(EDIFile f) <- NULL WHERE data(f) AND receivedDir(f);
         IF countDaysClearEDIFile() > 0 THEN
             DELETE EDIFile f WHERE f IS EDIFile
-                AND (processedDateTime(f) OR confirmedDateTime(f))
-                AND DATE(receivedDateTime(f)) <= subtract(currentDate(), countDaysClearEDIFile())
+                AND (((processedDateTime(f) OR confirmedDateTime(f)) AND DATE(receivedDateTime(f)) <= subtract(currentDate(), countDaysClearEDIFile()))
+                    OR (skipReason(f) AND DATE(OVERRIDE lastReceivedDateTime(f), receivedDateTime(f)) <= subtract(currentDate(), countDaysClearEDIFile())))
                 AND NOT skipClear(f);
         APPLY;
     }
@@ -289,16 +294,6 @@ markEDIFile (STRING id, BOOLEAN processed, BOOLEAN confirmed) {
         FOR EDIFile f = ediFile(id) DO {
             IF processed THEN processedDateTime(f) <- currentDateTime();
             IF confirmed THEN confirmedDateTime(f) <- currentDateTime();
-            APPLY;
-        }
-    }
-}
-
-markExtractedEDIFile (STRING id, STRING fileName, STRING dir) {
-    IF ediFile(id) AND (NOT extractedFileName(ediFile(id)) = fileName OR (dir AND NOT receivedDir(ediFile(id)))) THEN NEWSESSION {
-        FOR EDIFile f = ediFile(id) DO {
-            extractedFileName(f) <- fileName;
-            receivedDir(f) <- OVERRIDE receivedDir(f), dir;
             APPLY;
         }
     }
@@ -320,6 +315,13 @@ readReceivedFile (EDIFile f) {
     IF NOT receivedFile() THEN receivedFile() <- data(f);
 }
 
+//у распакованных сообщений ветки приёма читают готовый XML по path(f), а не исходный конверт
+readContentFile (EDIFile f) {
+    readArchiveFile(path(f));
+    IF NOT receivedFile() AND extractedFileName(f) THEN readArchiveFile(receivedPath(f));
+    IF NOT receivedFile() THEN receivedFile() <- data(f);
+}
+
 open(EDIFile f) + {
     readReceivedFile(f);
     IF receivedFile() THEN {
@@ -332,12 +334,12 @@ open(EDIFile f) + {
     }
 }
 
-//зелёный — обработан, серый — снят с очереди без обработки, янтарный — получен повторно (вероятно, не обработан и не подтверждён)
-background (EDIFile f) = OVERRIDE (RGB(212, 237, 218) IF processedDateTime(f)), (RGB(233, 236, 239) IF confirmedDateTime(f)), (RGB(255, 243, 205) IF lastReceivedDateTime(f));
+//зелёный — обработан, серый — снят с очереди или пропущен без обработки, янтарный — ожидает повторной обработки
+background (EDIFile f) = OVERRIDE (RGB(212, 237, 218) IF processedDateTime(f)), (RGB(233, 236, 239) IF confirmedDateTime(f) OR skipReason(f)), (RGB(255, 243, 205) IF lastAttemptDateTime(f) OR lastReceivedDateTime(f));
 
 EXTEND FORM integrationData
     OBJECTS ef = EDIFile LAST 
-    PROPERTIES(ef) BACKGROUND background(ef) READONLY id, documentType, referenceDocumentType, documentDate, receivedDateTime, lastReceivedDateTime, processedDateTime, confirmedDateTime, receivedPath
+    PROPERTIES(ef) BACKGROUND background(ef) READONLY id, documentType, referenceDocumentType, documentDate, receivedDateTime, lastReceivedDateTime, lastAttemptDateTime, processedDateTime, confirmedDateTime, skipReason, receivedPath
     PROPERTIES open(ef)
 ;
 
@@ -492,20 +494,21 @@ countReceiveResults () = sendRecipientErrorFailed() (+) supplierOrdersSucceeded(
     (+) messagesConfirmed() (+) messagesSkipped() (+) messagesWithoutResult();
 receiveResultsBefore = DATA LOCAL NESTED INTEGER ();
 receiveSkippedBefore = DATA LOCAL NESTED INTEGER ();
-//пропущено по настройкам в текущем приёме: такое сообщение не снимается с очереди по сроку
-receiveSkipped = DATA LOCAL BOOLEAN (INTEGER);
+//причина постоянного пропуска сообщения в текущей попытке: исключает его из автоматического повтора
+currentSkipReason = DATA LOCAL NESTED STRING[200] ();
 
 startReceiveResult () {
     receiveResultsBefore() <- countReceiveResults();
     receiveSkippedBefore() <- messagesSkipped();
+    currentSkipReason() <- NULL;
 }
 
 checkReceiveResult (INTEGER i, STRING[100] login, STRING[100] provider) {
     IF (OVERRIDE countReceiveResults(), 0) = (OVERRIDE receiveResultsBefore(), 0) THEN {
         logToFile('edi', CONCAT ' ', provider + ' (' + login + ') Message', documentType(i), id(i), 'warning: no result, not processed by any branch');
         messagesWithoutResult() <- messagesWithoutResult() + 1;
+        currentSkipReason() <- STRING[200]('не поддерживается тип ' + (OVERRIDE documentType(i), 'NULL'));
     }
-    receiveSkipped(i) <- TRUE IF (OVERRIDE messagesSkipped(), 0) > (OVERRIDE receiveSkippedBefore(), 0);
 }
 //
 

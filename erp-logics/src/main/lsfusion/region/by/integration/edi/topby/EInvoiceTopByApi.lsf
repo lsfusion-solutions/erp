@@ -20,6 +20,7 @@ DESIGN integrationData {
 }
 
 disableConfirmation = DATA LOCAL BOOLEAN (EInvoiceMessage);
+autoBlrapnSent = DATA LOCAL NESTED BOOLEAN ();
 //EInvoiceMessage, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, STRING[100] provider
 overReceiveBlrapn ABSTRACT LIST (EInvoiceMessage, STRING[100], STRING[100], TEXT, STRING[100], STRING[100]);
 overReceiveBlrapn(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) + {
@@ -47,11 +48,16 @@ overReceiveBlrapn(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, 
                         WHEN lower(blrapnReferenceDocumentType()) == 'blrdln' THEN EInvoiceMessageType.blrapn_blrdln;
                     referenceDocumentId(m) <- blrapnReferenceDocumentId();
                     
+                    autoBlrapnSent() <- NULL;
                     overReceiveBlrapn(m, login, password, url, archiveDir, provider);
                     archiveFile(m) <- ediFile(id(i));
                     APPLY NESTED LOCAL;
                     IF canceled() THEN {
                         logToFile('edi', provider + ' (' + login + ') Import EInvoiceMessage ' + id(i) + ' failed: ' + applyMessage());
+                        IF autoBlrapnSent() THEN {
+                            confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation, NULL);
+                            currentSkipReason() <- STRING[200]('BLRAPN отправлено, сохранение отменено: ' + (OVERRIDE applyMessage(), ''));
+                        }
                         invoiceMessagesFailed() <- invoiceMessagesFailed() + 1;
                     } ELSE {
                         IF NOT disableConfirmation(m) THEN {
@@ -113,12 +119,17 @@ overReceiveBlrapn(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, 
                     WHEN lower(blrapnReferenceDocumentType()) == 'blrapn' THEN ECreditNoteMessageType.blrapn_blrapn
                     WHEN lower(blrapnReferenceDocumentType()) == 'blradf' THEN ECreditNoteMessageType.blrapn_blradf;
                 
+                autoBlrapnSent() <- NULL;
                 overReceiveBlrapn(m, login, password, url, archiveDir, provider);
 
                 archiveFile(m) <- ediFile(id(i));
                 APPLY NESTED LOCAL;
                 IF canceled() THEN {
                     logToFile('edi', provider + ' Import ECreditNoteMessage ' + id(i) + ' failed: ' + applyMessage());
+                    IF autoBlrapnSent() THEN {
+                        confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation, NULL);
+                        currentSkipReason() <- STRING[200]('BLRAPN отправлено, сохранение отменено: ' + (OVERRIDE applyMessage(), ''));
+                    }
                     creditNoteMessagesFailed() <- creditNoteMessagesFailed() + 1;
                 } ELSE {
                     IF NOT disableConfirmation(m) THEN {

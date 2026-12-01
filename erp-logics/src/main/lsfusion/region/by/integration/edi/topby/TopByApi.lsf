@@ -31,26 +31,40 @@ provider = ABSTRACT STRING[100] (SoapProfile);
 newNS = ABSTRACT BOOLEAN (SoapProfile);
 archiveDir = ABSTRACT STRING[100] (SoapProfile);
 disableConfirmation = ABSTRACT BOOLEAN (SoapProfile);
-//необработанные сообщения старше этого числа дней (пусто - 60) снимаются с очереди провайдера
+//необработанные сообщения старше этого числа дней (пусто - 30) не повторяются автоматически и снимаются с очереди провайдера
 confirmUnprocessedDays = ABSTRACT INTEGER (SoapProfile);
 
 soapProfile (STRING[100] login) = GROUP MIN SoapProfile p BY login(p);
+soapProfile (STRING[100] login, STRING[100] provider) = GROUP MIN SoapProfile p IF provider(p) = provider BY login(p);
 profile = DATA SoapProfile (EDIFile);
+INDEX profile(EDIFile f), processedDateTime(f);
 //логин профиля для колонки журнала: SOAP/ЭДиН — profile, V2 — profileV2 (реализация в CTT)
 profileLogin 'Профиль' = ABSTRACT VALUE STRING[100] (EDIFile);
 profileLogin(EDIFile f) += login(profile(f));
 
 //необработанное сообщение с такой датой снимается с очереди провайдера
-outdated (EDIFile f) = DATE(OVERRIDE documentDate(f), receivedDateTime(f)) <= subtract(currentDate(), (OVERRIDE confirmUnprocessedDays(profile(f)), 60));
+outdated (EDIFile f) = DATE(OVERRIDE documentDate(f), receivedDateTime(f)) <= subtract(currentDate(), (OVERRIDE confirmUnprocessedDays(profile(f)), 30));
+
+readyToProcess (EDIFile f, SoapProfile p, DATETIME threshold) = profile(f) = p
+    AND (receivedDir(f) OR data(f))
+    AND NOT processedDateTime(f) AND NOT skipReason(f)
+    AND (NOT lastAttemptDateTime(f) OR (NOT outdated(f) AND lastAttemptDateTime(f) <= threshold));
 
 skipImportOrders = DATA LOCAL NESTED BOOLEAN ();
 
-beforeOverReceiveMessages ABSTRACT LIST (INTEGER, STRING[100], STRING[100]);
 overReceiveMessages ABSTRACT LIST (INTEGER, STRING[100], STRING[100], TEXT, STRING[100], BOOLEAN, STRING[100]);
+overFillEDIFile ABSTRACT LIST (EDIFile, INTEGER);
+overImportReferenceDocumentType ABSTRACT LIST (INTEGER);
 
-//наполнение записи журнала из принятого сообщения; ссылочный тип есть только в содержимом, сам файл — только в архиве
+//наполнение записи журнала из принятого сообщения; распаковка конверта выполняется до чтения ссылочного типа
 fillEDIFile (EDIFile f, INTEGER i, STRING[100] archiveDir) {
     IF data(i) THEN {
+        receivedFileName(f) <- receivedFileName(i);
+        IF archiveDir THEN {
+            receivedDir(f) <- OVERRIDE receivedDir(f), receivedDir(archiveDir);
+            writeArchiveFile(data(i), receivedDir(f), receivedPath(archiveDir, i));
+        }
+        overFillEDIFile(f, i);
         blrapnReferenceDocumentType() <- NULL;
         documentType() <- NULL;
         IF lower(documentType(i)) = 'blrapn' THEN {
@@ -58,15 +72,11 @@ fillEDIFile (EDIFile f, INTEGER i, STRING[100] archiveDir) {
         }
         IF lower(documentType(i)) = 'systemmessage' OR lower(documentType(i)) = 'aperak' THEN {
             TRY { IMPORT systemMessage XML FROM data(i); }
+            IF NOT documentType() THEN TRY { overImportReferenceDocumentType(i); }
         }
         referenceDocumentType(f) <- STRING(CASE
             WHEN lower(documentType(i)) = 'blrapn' THEN blrapnReferenceDocumentType()
             WHEN lower(documentType(i)) = 'systemmessage' OR lower(documentType(i)) = 'aperak' THEN documentType());
-        receivedFileName(f) <- receivedFileName(i);
-        IF archiveDir THEN {
-            receivedDir(f) <- OVERRIDE receivedDir(f), receivedDir(archiveDir);
-            writeArchiveFile(data(i), receivedDir(f), receivedPath(archiveDir, i));
-        }
     }
 }
 
@@ -94,7 +104,7 @@ registerEDIFiles (STRING[100] login, STRING[100] archiveDir, STRING[100] provide
             FOR documentType(INTEGER i) AND NOT ediFile(id(i)) DO {
                 NEW f = EDIFile {
                     id(f) <- id(i);
-                    profile(f) <- soapProfile(login);
+                    profile(f) <- OVERRIDE soapProfile(login, provider), soapProfile(login);
                     documentType(f) <- documentType(i);
                     documentDate(f) <- documentDate(i);
                     receivedDateTime(f) <- currentDateTime();
@@ -130,7 +140,7 @@ FORM confirmDocument
 
 confirmLog (STRING[100] provider, STRING[100] login, STRING[30] label, INTEGER i) = provider + ' (' + login + ') ConfirmDocumentReceived ' + (OVERRIDE label, 'document') + ' ' + id(i);
 
-//точка перехвата для провайдеров с альтернативным протоколом подтверждения (REST ЭДиН при useDocuway)
+//точка перехвата для провайдеров с альтернативным протоколом подтверждения (REST ЭДиН при useApiEDN)
 confirmHandled = DATA LOCAL BOOLEAN ();
 overSendConfirmMessage ABSTRACT LIST (INTEGER, STRING[100], STRING[100], TEXT, STRING[100], STRING[30], BOOLEAN);
 
@@ -182,6 +192,106 @@ confirmMessageOnReceive (INTEGER i, STRING[100] login, STRING[100] password, TEX
     }
 }
 
+//принятые в текущем сеансе сообщения с сохранённым файлом: после цикла обработки по ним снимаются просроченные с очереди
+inCurrentBatch = DATA LOCAL NESTED BOOLEAN (EDIFile);
+
+//дораспаковка записей ЭДиН, принятых до переноса распаковки на этап регистрации
+beforeProcessEDIFile ABSTRACT LIST (EDIFile, STRING[100]);
+
+//ветки провайдера, работающие с другим форматом файлов (заказы ЭДиН в docuway): как и при приёме,
+//отрабатывают до веток СТТ; взявшая сообщение ветка выставляет processedEDIFile
+overProcessEDIFile ABSTRACT LIST (EDIFile, INTEGER, STRING[100], BOOLEAN);
+processedEDIFile = DATA LOCAL BOOLEAN ();
+
+processEDIFileItem (EDIFile f, SoapProfile p, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, BOOLEAN manual) {
+    noArchiveDir() <- NULL;
+    IF NOT receivedDir(f) THEN {
+        readReceivedFile(f);
+        IF NOT receivedFile() THEN {
+            logToFile('edi', provider(p) + ' (' + login(p) + ') Process file ' + id(f) + ' error: content not found');
+            IF manual THEN textMessage() <- 'Не найдено тело сообщения ' + id(f);
+            RETURN;
+        }
+        checkArchiveDir(archiveDir, login(p), provider(p));
+        IF noArchiveDir() THEN RETURN;
+        archiveEDIFile(f, XMLFILE(receivedFile()), receivedDir(archiveDir));
+    }
+    beforeProcessEDIFile(f, archiveDir);
+
+    readContentFile(f);
+    data(0) <- XMLFILE(receivedFile());
+    IF NOT data(0) THEN {
+        logToFile('edi', provider(p) + ' (' + login(p) + ') Process file ' + id(f) + ' error: file not found at ' + (OVERRIDE path(f), 'NULL'));
+        IF manual THEN textMessage() <- 'Не найдено тело сообщения ' + id(f) + (OVERRIDE ' в файле ' + path(f), '');
+        NEWSESSION {
+            lastAttemptDateTime(f) <- currentDateTime();
+            APPLY;
+        }
+        RETURN;
+    }
+
+    id(0) <- id(f);
+    documentType(0) <- documentType(f);
+    documentDate(0) <- documentDate(f);
+    receivedFileName(0) <- receivedFileName(f);
+    countSignatures(0) <- countSignatures(f);
+    newNS() <- newNS(p);
+
+    IF manual AND skipReason(f) THEN NEWSESSION {
+        skipReason(f) <- NULL;
+        APPLY;
+    }
+
+    startReceiveResult();
+    processedEDIFile() <- NULL;
+    skipImportOrders() <- NULL;
+    TRY {
+        overProcessEDIFile(f, 0, archiveDir, disableConfirmation);
+        IF NOT processedEDIFile() THEN {
+            overReceiveMessages(0, login(p), password(p), url, archiveDir, disableConfirmation, provider(p));
+        }
+    } FINALLY {
+        skipImportOrders() <- NULL;
+    }
+    checkReceiveResult(0, login(p), provider(p));
+
+    NEWSESSION {
+        lastAttemptDateTime(f) <- currentDateTime();
+        IF NOT processedDateTime(f) AND currentSkipReason() THEN
+            skipReason(f) <- currentSkipReason();
+        APPLY;
+    }
+}
+
+//новые и ожидающие повтора сообщения обрабатываются в едином хронологическом цикле, чтобы родительский документ (BLRWBL)
+//проходил раньше пришедшего к нему ответного сообщения (BLRAPN)
+processProfileMessages (SoapProfile p, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation) {
+    LOCAL threshold = DATETIME ();
+    threshold() <- sumMinutes(currentDateTime(), -(OVERRIDE repeatUnprocessedMinutes(), 15));
+    FOR readyToProcess(EDIFile f, p, threshold()) ORDER (OVERRIDE documentDate(f), receivedDateTime(f)), f DO {
+        logToFile('edi', CONCAT ' ', provider(p) + ' (' + login(p) + ') Check Message type:' + documentType(f) + ' id:' + id(f),
+            'DocumentDate:' + documentDate(f), '(retry)' IF lastAttemptDateTime(f));
+        processEDIFileItem(f, p, url, archiveDir, disableConfirmation, NULL);
+    }
+}
+
+//необработанные сообщения старше срока из настроек снимаются с очереди, чтобы не приходить при каждом приёме;
+//пропущенные по skipReason остаются в очереди для других систем, читающих тот же ящик
+confirmExpiredMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, BOOLEAN disableConfirmation) {
+    IF NOT disableConfirmation THEN
+        FOR inCurrentBatch(EDIFile f) AND NOT processedDateTime(f) AND NOT confirmedDateTime(f) AND NOT skipReason(f) AND outdated(f) DO TRY {
+            id(0) <- id(f);
+            sendConfirmMessage(0, login, password, url, provider, 'unprocessed expired', TRUE);
+            IF NOT requestError() THEN {
+                markEDIFile(id(f), NULL, TRUE);
+                messagesExpired() <- messagesExpired() + 1;
+            }
+        } CATCH {
+            logToFile('edi', CONCAT '\n', confirmLog(provider, login, 'unprocessed expired', 0) + ' error:', messageCaughtException());
+            IF isSubstring(messageCaughtException(), 'interrupted') THEN throwException(messageCaughtException());
+        }
+}
+
 receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
     checkArchiveDir(archiveDir, login, provider);
     IF noArchiveDir() THEN RETURN;
@@ -207,38 +317,26 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
                 //остаются от предыдущего приёма в том же действии (REST-проход ЭДиН, другой профиль) под чужими номерами строк
                 receivedFileName(INTEGER i) <- NULL;
                 countSignatures(INTEGER i) <- NULL;
-                receiveSkipped(INTEGER i) <- NULL;
+                inCurrentBatch(EDIFile f) <- NULL;
 
                 fillStartParams();
 
                 IF (GROUP SUM 1 IF documentType(INTEGER i)) > 0 THEN textMessage() <- CONCAT '\n', textMessage(), provider + '(' + login + ') Сообщений в очереди: ' + (GROUP SUM 1 IF documentType(INTEGER i));
                 logToFile('edi', provider + ' (' + login + ') ReceiveMessages count: ' + (GROUP SUM 1 IF documentType(INTEGER i)));
-                
-                registerEDIFiles(login, archiveDir, provider);
-                IF registerEDIFilesFailed() THEN RETURN;
 
-                FOR documentType(INTEGER i) ORDER documentDate(i), i DO {
-                    logToFile('edi', CONCAT ' ', provider + ' (' + login + ') Check Message type:' + documentType(i) + ' id:' + id(i), 'DocumentDate:' + documentDate(i));
-                    startReceiveResult();
-                    beforeOverReceiveMessages(i, login, archiveDir);
-                    IF confirmOnReceive(OVERRIDE profile(ediFile(id(i))), soapProfile(login)) THEN
-                        confirmMessageOnReceive(i, login, password, url, provider, disableConfirmation);
-                    overReceiveMessages(i, login, password, url, archiveDir, disableConfirmation, provider);
-                    checkReceiveResult(i, login, provider);
+                IF (GROUP SUM 1 IF documentType(INTEGER i)) > 0 THEN {
+                    registerEDIFiles(login, archiveDir, provider);
+                    IF registerEDIFilesFailed() THEN RETURN;
+                    inCurrentBatch(EDIFile f) <- TRUE WHERE [GROUP SUM 1 IF documentType(INTEGER i) BY id(i)](id(f)) AND receivedDir(f);
+                    IF confirmOnReceive(OVERRIDE soapProfile(login, provider), soapProfile(login)) AND NOT disableConfirmation THEN
+                        FOR documentType(INTEGER i) AND receivedDir(ediFile(id(i))) ORDER documentDate(i), i DO
+                            confirmMessageOnReceive(i, login, password, url, provider, disableConfirmation);
+                    data(INTEGER i) <- NULL;
                 }
 
-                //необработанные сообщения старше срока из настроек снимаются с очереди, чтобы не приходить при каждом приёме;
-                //пропущенные по настройкам остаются в очереди для тех, кто их читает
-                IF NOT disableConfirmation THEN
-                    FOR documentType(INTEGER i) AND NOT receiveSkipped(i) AND EDIFile f = ediFile(id(i)) AND NOT processedDateTime(f) AND NOT confirmedDateTime(f) AND outdated(f) DO TRY {
-                        sendConfirmMessage(i, login, password, url, provider, 'unprocessed expired', TRUE);
-                        IF NOT requestError() THEN {
-                            markEDIFile(id(i), NULL, TRUE);
-                            messagesExpired() <- messagesExpired() + 1;
-                        }
-                    } CATCH {
-                        logToFile('edi', CONCAT '\n', confirmLog(provider, login, 'unprocessed expired', i) + ' error:', messageCaughtException());
-                    }
+                FOR SoapProfile p = (OVERRIDE soapProfile(login, provider), soapProfile(login)) DO
+                    processProfileMessages(p, url, archiveDir, disableConfirmation);
+                confirmExpiredMessages(login, password, url, provider, disableConfirmation);
 
                 fillEndParams();
                 IF sendRecipientErrorFailed() == 0 THEN {
@@ -255,11 +353,6 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
     }
 }
 
-//ветки провайдера, работающие с другим форматом файлов (заказы ЭДиН в docuway): как и при приёме,
-//отрабатывают до веток СТТ; взявшая сообщение ветка выставляет processedEDIFile
-overProcessEDIFile ABSTRACT LIST (EDIFile, INTEGER);
-processedEDIFile = DATA LOCAL BOOLEAN ();
-
 //V2-записи журнала: профиль подключения класса CTT Profile (не SoapProfile), обработку реализует модуль CTT
 processEDIFileV2 ABSTRACT LIST (EDIFile);
 
@@ -270,38 +363,10 @@ processEDIFile 'Обработать' (EDIFile f) {
             processEDIFileV2(f);
             RETURN;
         }
-        readReceivedFile(f);
-        data(0) <- XMLFILE(receivedFile());
-        id(0) <- id(f);
-        documentType(0) <- documentType(f);
-        documentDate(0) <- documentDate(f);
-        receivedFileName(0) <- receivedFileName(f);
-        countSignatures(0) <- NULL;
-        newNS() <- newNS(profile(f));
         fillStartParams();
-        startReceiveResult();
         logToFile('edi', provider(profile(f)) + ' (' + login(profile(f)) + ') Process file ' + id(f));
-        IF NOT data(0) THEN {
-            MESSAGE 'Не найдено тело сообщения ' + id(f) + (OVERRIDE ' в файле ' + receivedPath(f), '') NOWAIT;
-            RETURN;
-        }
-        IF NOT receivedDir(f) THEN {
-            checkArchiveDir(archiveDir(profile(f)), login(profile(f)), provider(profile(f)));
-            IF noArchiveDir() THEN RETURN;
-            archiveEDIFile(f, data(0), receivedDir(archiveDir(profile(f))));
-        }
-        processedEDIFile() <- NULL;
-        skipImportOrders() <- NULL;
-        TRY {
-            overProcessEDIFile(f, 0);
-            IF NOT processedEDIFile() THEN {
-                beforeOverReceiveMessages(0, login(profile(f)), archiveDir(profile(f)));
-                overReceiveMessages(0, login(profile(f)), password(profile(f)), url(profile(f)), archiveDir(profile(f)), disableConfirmation(profile(f)), provider(profile(f)));
-            }
-        } FINALLY {
-            skipImportOrders() <- NULL;
-        }
-        checkReceiveResult(0, login(profile(f)), provider(profile(f)));
+        processEDIFileItem(f, profile(f), url(profile(f)), archiveDir(profile(f)), disableConfirmation(profile(f)), TRUE);
+        IF noArchiveDir() THEN RETURN;
         fillEndParams();
         MESSAGE (OVERRIDE textMessage(), 'Сообщение ' + id(f) + ' обработано') NOWAIT;
     }
@@ -433,6 +498,8 @@ overReceiveSystemMessage(INTEGER i, STRING[100] login, STRING[100] password, TEX
         messagesConfirmed() <- messagesConfirmed() + 1;
     } ELSE {
         logToFile('edi', provider + ' (' + login + ') System Message ' + id(i) + ' warning: unsupported documentType ' + (OVERRIDE documentType(), 'NULL'));
+        currentSkipReason() <- STRING[200]('unsupported documentType ' + (OVERRIDE documentType(), 'NULL'));
+        messagesSkipped() <- messagesSkipped() + 1;
     }
 }
 
@@ -449,6 +516,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                 overReceiveSystemMessage(i, login, password, url, archiveDir, disableConfirmation, provider);
             } ELSE {
                 logToFile('edi', provider + ' (' + login + ') Import systemmessage ' + id(i) + ' skipped: ' + skipSystemmessage());
+                currentSkipReason() <- STRING[200](skipSystemmessage());
                 messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {
@@ -483,6 +551,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                 overReceiveBlrapn(i, login, password, url, archiveDir, disableConfirmation, provider);
             } ELSE {
                 logToFile('edi', provider + ' (' + login + ') Import EInvoiceMessage ' + id(i) + ' skipped: ' + skipBlrapn());
+                currentSkipReason() <- STRING[200](skipBlrapn());
                 messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {

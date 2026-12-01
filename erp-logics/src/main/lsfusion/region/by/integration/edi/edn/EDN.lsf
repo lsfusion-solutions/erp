@@ -73,7 +73,7 @@ migrateConfirmOnReceiveEDN() {
 archiveDirEDN 'Папка принятых сообщений' = DATA STRING[100] ();
 outputDirEDN 'Папка отправленных сообщений' = DATA STRING[100] ();
 disableConfirmationEDN 'Отключить подтверждение сообщений' = DATA BOOLEAN ();
-confirmUnprocessedDaysEDN 'Подтверждать необработанные сообщения старше, дней (пусто - 60)' = DATA INTEGER ();
+confirmUnprocessedDaysEDN 'Подтверждать необработанные сообщения старше, дней (пусто - 30)' = DATA INTEGER ();
 enableJavaStackEDN 'Включить логирование Java stack trace' = DATA BOOLEAN ();
 
 provider(EDNProfile p) += 'EDN' IF p IS EDNProfile;
@@ -93,33 +93,55 @@ FORM edocument
     PROPERTIES(s) signatureContent IN signatureValue EXTID 'value'
 ;
 
-beforeOverReceiveMessages(INTEGER i, STRING[100] login, STRING[100] archiveDir) + {
-    IF extract(ednProfile(login)) AND NOT skipUnzip(ednProfile(login)) THEN {
-        //распакованное содержимое лежит рядом с исходным сообщением; без папки сообщение не обрабатывается
-        LOCAL dir = STRING ();
-        dir() <- OVERRIDE receivedDir(ediFile(id(i))), (receivedDir(archiveDir) IF trim(archiveDir) != '');
-        IF NOT dir() THEN {
-            checkArchiveDir(archiveDir, login, 'EDN');
-            throwException(CONCAT ' ', 'EDN', '(' + login + ')', 'не задана папка принятых сообщений, сообщение', id(i), 'не обработано');
-        }
-        IF data(i) AND ediFile(id(i)) AND NOT receivedDir(ediFile(id(i))) THEN
-            writeArchiveFile(data(i), dir(), dir() + '/' + (OVERRIDE receivedFileName(ediFile(id(i))), id(i)));
-        document() <- NULL;
-        unzipped(STRING[100] s) <- NULL;
-        //считаем до распаковки: в распакованный документ подписи не попадают
-        signatureContent(INTEGER s) <- NULL;
+//распаковка конверта docudrive выполняется один раз при сохранении в архив: повторные попытки читают готовый _extracted
+extractEDIFile (EDIFile f, INTEGER i, STRING dir) {
+    LOCAL extracted = XMLFILE ();
+    LOCAL sigs = INTEGER ();
+    document() <- NULL;
+    unzipped(STRING[100] s) <- NULL;
+    //считаем до распаковки: в распакованный документ подписи не попадают
+    signatureContent(INTEGER s) <- NULL;
+    TRY {
         IMPORT edocument FROM data(i);
-        countSignatures(i) <- OVERRIDE (GROUP SUM 1 IF signatureContent(INTEGER s)), 0;
+        sigs() <- OVERRIDE (GROUP SUM 1 IF signatureContent(INTEGER s)), 0;
         //неконвертные сообщения ЭДиН (<Document-Envelope> и др.) приходят готовым XML без тега <document>
         IF document() THEN {
             unzipping() <- file(document(), 'zip');
             makeUnzipFile();
             FOR unzipped(STRING[100] s) DO {
-                data(i) <- XMLFILE(unzipped(s));
+                extracted() <- XMLFILE(unzipped(s));
             }
-            receivedFileName(i) <- id(i) + '_extracted';
-            writeArchiveFile(data(i), dir(), dir() + '/' + receivedFileName(i));
-            markExtractedEDIFile(id(i), receivedFileName(i), dir());
+        }
+        countSignatures(f) <- sigs();
+    } CATCH {
+        logToFile('edi', CONCAT '\n', 'EDN (' + login(profile(f)) + ') Extract file ' + id(f) + ' error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException() IF enableJavaStackEDN(), lsfStackTraceCaughtException());
+        IF isSubstring(messageCaughtException(), 'interrupted') THEN throwException(messageCaughtException());
+    }
+    IF extracted() THEN {
+        data(i) <- extracted();
+        extractedFileName(f) <- id(f) + '_extracted';
+        writeArchiveFile(extracted(), dir, dir + '/' + extractedFileName(f));
+    }
+}
+
+overFillEDIFile(EDIFile f, INTEGER i) + {
+    FOR EDNProfile p = profile(f) AND p IS EDNProfile AND extract(p) AND NOT skipUnzip(p) AND receivedDir(f) DO {
+        extractEDIFile(f, i, receivedDir(f));
+    }
+}
+
+beforeProcessEDIFile(EDIFile f, STRING[100] archiveDir) + {
+    FOR EDNProfile p = profile(f) AND p IS EDNProfile AND extract(p) AND NOT skipUnzip(p) AND NOT extractedFileName(f) AND NOT countSignatures(f) DO {
+        IF receivedDir(f) OR trim(archiveDir) != '' THEN NEWSESSION {
+            LOCAL dir = STRING ();
+            dir() <- OVERRIDE receivedDir(f), receivedDir(archiveDir);
+            readReceivedFile(f);
+            data(0) <- XMLFILE(receivedFile());
+            IF data(0) THEN {
+                receivedDir(f) <- OVERRIDE receivedDir(f), dir();
+                extractEDIFile(f, 0, dir());
+                APPLY;
+            }
         }
     }
 }
@@ -177,7 +199,13 @@ receiveMessagesEDN () {
 }
 
 //-----------------------------------------------------------REST API-------------------------------------------------//
+useApiEDN 'Получать сообщения через REST API' = DATA BOOLEAN () PREREAD;
 useDocuway 'Не использовать формат СТТ для заказов' = DATA BOOLEAN();
+
+migrateUseApiEDN() {
+    IF useDocuway() THEN useApiEDN() <- TRUE;
+}
+@defOnStartMigrate(migrateUseApiEDN, 'Получение сообщений ЭДиН через REST API');
 
 importRequestResult() {
     IF sendRequestEDIStatus() == 200 OR sendRequestEDIStatus() == 202 THEN {
@@ -248,20 +276,15 @@ sendConfirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT ur
 //URL текущего REST-приёма: веткам *TopByApi передаётся SOAP-адрес для SendDocument, а подтверждение прочтения идёт в REST
 currentUrlApiEDN = DATA LOCAL NESTED TEXT ();
 overSendConfirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, STRING[30] label, BOOLEAN silent) + {
-    IF provider == 'EDN' AND (useDocuway() OR currentUrlApiEDN()) THEN {
+    IF provider == 'EDN' AND (useApiEDN() OR currentUrlApiEDN()) THEN {
         confirmHandled() <- TRUE;
         sendConfirmDocument(i, login, password, (OVERRIDE currentUrlApiEDN(), urlApi(ednProfile(login)), url), label, silent);
     }
 }
 
-//итог ветки приёма: сообщение отмечается обработанным и подтверждается провайдеру, если подтверждение не отключено
+//итог ветки заказов docuway: подтверждение идёт через общую точку confirmMessage (REST при useApiEDN, иначе SOAP)
 confirmDocument (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, BOOLEAN disableConfirmation) {
-    IF disableConfirmation OR confirmedDateTime(ediFile(id(i))) THEN {
-        markEDIFile(id(i), TRUE, NULL);
-    } ELSE {
-        sendConfirmDocument(i, login, password, url, NULL);
-        markEDIFile(id(i), TRUE, TRUE IF NOT requestError());
-    }
+    confirmMessage(i, login, password, (IF useApiEDN() OR currentUrlApiEDN() THEN url ELSE OVERRIDE url(ednProfile(login)), url), 'EDN', disableConfirmation);
 }
 
 receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) {
@@ -289,69 +312,41 @@ receiveMessagesEDN (STRING[100] login, STRING[100] password, TEXT url, STRING[10
                 data(INTEGER i) <- NULL;
                 receivedFileName(INTEGER i) <- NULL;
                 countSignatures(INTEGER i) <- NULL;
-                receiveSkipped(INTEGER i) <- NULL;
+                inCurrentBatch(EDIFile f) <- NULL;
 
                 fillStartParams();
                 IF (GROUP SUM 1 IF documentType(INTEGER i)) > 0 THEN textMessage() <- CONCAT '\n', textMessage(), provider + '(' + login + ') Сообщений в очереди: ' + (GROUP SUM 1 IF documentType(INTEGER i));
                 logToFile('edi', provider + ' (' + login + ') ReceiveMessages count: ' + (GROUP SUM 1 IF documentType(INTEGER i)));
 
-                FOR documentType(INTEGER i) DO {
-                    receivedFileName(i) <- downloadFileName(i);
-                    //уже сохранённый в архив файл повторно не скачивается
-                    receivedFile() <- NULL;
-                    IF ediFile(id(i)) THEN readReceivedFile(ediFile(id(i)));
-                    IF receivedFile() THEN {
-                        data(i) <- XMLFILE(receivedFile());
-                    } ELSE {
-                        TRY {
-                            fillContentEDN(i, url);
-                        } CATCH {
-                            logToFile('edi', CONCAT '\n', provider + ' (' + login + ') Download content ' + id(i) + ' error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException() IF enableJavaStackEDN(), lsfStackTraceCaughtException());
-                        }
-                    }
-                }
-
-                registerEDIFiles(login, archiveDir, provider);
-                IF registerEDIFilesFailed() THEN RETURN;
-
-                FOR documentType(INTEGER i) ORDER documentDate(i), i DO {
-                    logToFile('edi', provider + ' (' + login + ') Check Message type:' + documentType(i) + ' id:' + id(i));
-                    IF NOT data(i) THEN {
-                        //содержимое не получено: сообщение остаётся в очереди провайдера до следующего приёма
-                        logToFile('edi', provider + ' (' + login + ') Message ' + id(i) + ' skipped: content not received');
-                        receiveSkipped(i) <- TRUE;
-                    } ELSE {
-                        startReceiveResult();
-                        processedEDIFile() <- NULL;
-                        overReceiveMessagesEDN(i, login, password, url, archiveDir, disableConfirmation, provider);
-                        IF processedEDIFile() THEN {
-                            IF confirmOnReceive(ednProfile(login)) THEN
-                                confirmMessageOnReceive(i, login, password, (OVERRIDE url(ednProfile(login)), url), provider, disableConfirmation);
-                        } ELSE {
-                            beforeOverReceiveMessages(i, login, archiveDir);
-                            IF confirmOnReceive(ednProfile(login)) THEN
-                                confirmMessageOnReceive(i, login, password, (OVERRIDE url(ednProfile(login)), url), provider, disableConfirmation);
+                IF (GROUP SUM 1 IF documentType(INTEGER i)) > 0 THEN {
+                    FOR documentType(INTEGER i) DO {
+                        receivedFileName(i) <- downloadFileName(i);
+                        IF NOT ediFile(id(i)) OR (NOT receivedDir(ediFile(id(i))) AND NOT data(ediFile(id(i))) AND NOT processedDateTime(ediFile(id(i)))) THEN {
                             TRY {
-                                skipImportOrders() <- TRUE;
-                                overReceiveMessages(i, login, password, (OVERRIDE url(ednProfile(login)), url), archiveDir, disableConfirmation, provider);
-                            } FINALLY {
-                                skipImportOrders() <- NULL;
+                                fillContentEDN(i, url);
+                            } CATCH {
+                                logToFile('edi', CONCAT '\n', provider + ' (' + login + ') Download content ' + id(i) + ' error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException() IF enableJavaStackEDN(), lsfStackTraceCaughtException());
+                                IF isSubstring(messageCaughtException(), 'interrupted') THEN throwException(messageCaughtException());
                             }
                         }
-                        checkReceiveResult(i, login, provider);
                     }
+
+                    registerEDIFiles(login, archiveDir, provider);
+                    IF registerEDIFilesFailed() THEN RETURN;
+
+                    inCurrentBatch(EDIFile f) <- TRUE WHERE [GROUP SUM 1 IF documentType(INTEGER i) BY id(i)](id(f)) AND receivedDir(f);
+                    FOR documentType(INTEGER i) AND NOT receivedDir(ediFile(id(i))) AND NOT data(ediFile(id(i))) AND NOT processedDateTime(ediFile(id(i))) DO
+                        logToFile('edi', provider + ' (' + login + ') Message ' + id(i) + ' skipped: content not received');
+
+                    IF confirmOnReceive(ednProfile(login)) AND NOT disableConfirmation THEN
+                        FOR documentType(INTEGER i) AND receivedDir(ediFile(id(i))) ORDER documentDate(i), i DO
+                            confirmMessageOnReceive(i, login, password, (OVERRIDE url(ednProfile(login)), url), provider, disableConfirmation);
+                    data(INTEGER i) <- NULL;
                 }
 
-                IF NOT disableConfirmation THEN
-                    FOR documentType(INTEGER i) AND NOT receiveSkipped(i) AND EDIFile f = ediFile(id(i)) AND NOT processedDateTime(f) AND NOT confirmedDateTime(f) AND outdated(f) DO TRY {
-                        sendConfirmDocument(i, login, password, url, 'unprocessed expired', TRUE);
-                        IF NOT requestError() THEN {
-                            markEDIFile(id(i), NULL, TRUE);
-                            messagesExpired() <- messagesExpired() + 1;
-                        }
-                    } CATCH {
-                        logToFile('edi', CONCAT '\n', confirmLog(provider, login, 'unprocessed expired', i) + ' error:', messageCaughtException());
-                    }
+                FOR EDNProfile p = ednProfile(login) DO
+                    processProfileMessages(p, (OVERRIDE url(p), url), archiveDir, disableConfirmation);
+                confirmExpiredMessages(login, password, url, provider, disableConfirmation);
 
                 fillEndParams();
                 IF sendRecipientErrorFailed() == 0 THEN {
@@ -406,13 +401,19 @@ FORM aperack FORMEXTID 'Document-ApplicationMessage'
         description EXTID 'SystemMessageText'
 ;
 
+overImportReferenceDocumentType(INTEGER i) + {
+    IMPORT aperack XML FROM data(i);
+}
+
 overImportAperak ABSTRACT LIST FIRST(INTEGER, STRING[100], STRING[100], TEXT, STRING[100], BOOLEAN, STRING[100] );
 overImportAperak(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) + {
     logToFile('edi', provider + ' (' + login + ') Parse Aperack ' + id(i) + ' warning: unsupported Reference documentType ' + (OVERRIDE documentType(), 'NULL'));
+    currentSkipReason() <- STRING[200]('unsupported Reference documentType ' + (OVERRIDE documentType(), 'NULL'));
+    messagesSkipped() <- messagesSkipped() + 1;
 }
 
 overReceiveMessagesEDN(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) + {
-    IF documentType(i) == 'APERAK' THEN {
+    IF lower(documentType(i)) == 'aperak' THEN {
         processedEDIFile() <- TRUE;
         TRY {
             IMPORT aperack XML FROM data(i);
@@ -427,14 +428,14 @@ overReceiveMessagesEDN(INTEGER i, STRING[100] login, STRING[100] password, TEXT 
     }
 }
 
-//порядок как в receiveEDN: сначала ветки ЭДиН (заказы в формате docuway), остальное разбирают ветки СТТ
-overProcessEDIFile(EDIFile f, INTEGER i) + {
-    FOR EDNProfile p == profile(f) DO {
+//аннотация подкласса EDNProfile в FOR не отсекает другие подклассы SoapProfile без явного p IS EDNProfile
+overProcessEDIFile(EDIFile f, INTEGER i, STRING[100] archiveDir, BOOLEAN disableConfirmation) + {
+    FOR EDNProfile p = profile(f) AND p IS EDNProfile DO {
         overReceiveMessagesEDN(p);
         IF useDocuway() THEN {
             skipImportOrders() <- TRUE;
             headersEDN('Authorization') <- 'Basic ' + encodeText(login(p) + ':' + password(p), 'base64');
-            overReceiveMessagesEDN(i, login(p), password(p), urlApi(p), archiveDir(p), disableConfirmation(p), provider(p));
+            overReceiveMessagesEDN(i, login(p), password(p), (OVERRIDE currentUrlApiEDN(), urlApi(p)), archiveDir, disableConfirmation, provider(p));
         }
     }
 }
@@ -445,7 +446,7 @@ overProcessEDIFile(EDIFile f, INTEGER i) + {
 receiveEDN 'Получить сообщения' () {
     checkIsServer();
     IF isServer() THEN {
-        IF useDocuway() THEN {
+        IF useApiEDN() THEN {
             receiveMessagesEDNApi();
         } ELSE {
             receiveMessagesEDN();
@@ -454,7 +455,7 @@ receiveEDN 'Получить сообщения' () {
 }
 
 EXTEND FORM integrationData
-    PROPERTIES() receiveEDN, archiveDirEDN, outputDirEDN, disableConfirmationEDN, confirmUnprocessedDaysEDN, useDocuway
+    PROPERTIES() receiveEDN, archiveDirEDN, outputDirEDN, disableConfirmationEDN, confirmUnprocessedDaysEDN, useApiEDN, useDocuway
 
     OBJECTS lete = LegalEntity
     FILTERS isCompany(lete)
@@ -473,6 +474,7 @@ DESIGN integrationData {
                     MOVE PROPERTY(outputDirEDN());
                     MOVE PROPERTY(disableConfirmationEDN());
                     MOVE PROPERTY(confirmUnprocessedDaysEDN());
+                    MOVE PROPERTY(useApiEDN());
                     MOVE PROPERTY(useDocuway());
                     MOVE PROPERTY(receiveEDN());
                 }
