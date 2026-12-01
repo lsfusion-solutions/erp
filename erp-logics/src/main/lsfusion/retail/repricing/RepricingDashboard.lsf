@@ -9,6 +9,8 @@ NAMESPACE Repricing;
 inFilterRepricingDashboard = ABSTRACT BOOLEAN (Sku);
 inFilterRepricingDashboardLocal = DATA LOCAL BOOLEAN (Sku);
 
+overCreateRepricingLabel  ABSTRACT LIST ( LabelTransaction);
+
 createRepricingLabelTransaction 'Распечатать ценники'(DepartmentStore departmentStore, Operation operation, DATETIME dateTime)  {
 	inFilterRepricingDashboardLocal(Sku sku) <- inFilterRepricingDashboard(sku);
 	NEWSESSION NESTED (select[Sku], inDashboardRepricing[Sku], managementRetailPrice[Sku], managementPriceListPrice[Sku], inFilterRepricingDashboardLocal[Sku]) {
@@ -38,6 +40,7 @@ createRepricingLabelTransaction 'Распечатать ценники'(Departme
 	                price(d) <- managementRetailPrice(sku);
 	                retailPrice(d) <- overRetailPrice(d);
 	            } 
+	            overCreateRepricingLabel(t);
 	            print(t);
 	        }
 	    }
@@ -70,7 +73,6 @@ createRepricingLabelTransaction 'Распечатать ценники'(Departme
 //    }
 //    apply();
 //} TOOLBAR;
-overCreateRepricingLabel  ABSTRACT LIST ( LabelTransaction);
 createSnapshotRepricingLabelTransactionDepartmentStore 'Перепечатать ценники'(Stock departmentStore, Operation operation, DATETIME dateTime)  { 
     inFilterRepricingDashboardLocal(Sku sku) <- inFilterRepricingDashboard(sku);
     IF countSelectSkus() THEN  NEWSESSION NESTED (select[Sku], inDashboardRepricing[Sku], managementRetailPrice[Sku], managementPriceListPrice[Sku], inFilterRepricingDashboardLocal[Sku]) {
