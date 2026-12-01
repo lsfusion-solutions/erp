@@ -26,6 +26,14 @@ fillCarrierT3Box (ETRN.ETRN e) {
     }
 }
 
+AFTER diadocFillCarrierOrganization(ETRN.IncomingETRN ie) DO {
+    carrierT3Box(ie) <- carrierT3BoxCalc(ie) WHERE NOT carrierT3Box(ie);
+}
+
+AFTER changeCarrierOrganization(ETRN.ETRN e) DO {
+    carrierT3Box(e) <- carrierT3BoxCalc(e) WHERE NOT carrierT3Box(e);
+}
+
 diadocSendT3 (ETRN.ETRN e) {
     // каждый PostMessage создаёт в Диадоке новый документ, аннулировать его нельзя;
     // после отклонённого Диадоком титула не спрашиваем - тот Т3 в перевозку не попал
@@ -121,8 +129,10 @@ diadocSendT3 (ETRN.ETRN e) {
 ETRN.checkCounteragentT3 (ETRN.ETRN e) + WHEN ETRN.provider(e) == ETRN.ETRNProvider.diadoc THEN {
     fillDiadocBox(ETRN.consignee(e));
     fillCarrierT3Box(e);
-    IF NOT (diadocBox(ETRN.consignee(e)) AND carrierT3Box(e)) THEN RETURN;
-    checkCounteragent(guidBoxId(diadocBoxId(ETRN.consignee(e))), carrierT3Box(e), 'Т3, ' + ETRN.captionMessage(e), 'перевозчик');
+    IF NOT (diadocBox(ETRN.consignee(e)) AND carrierT3Box(e)) THEN {
+        RETURN;
+    }
+    checkCounteragent(diadocBox(ETRN.consignee(e)), carrierT3Box(e), 'Т3, ' + ETRN.captionMessage(e), 'перевозчик');
     IF NOT counteragentCheckPassed() THEN {
         ETRN.counteragentT3Failed() <- TRUE;
         ETRN.counteragentT3Message() <- counteragentCheckMessage();
@@ -145,11 +155,12 @@ ETRN.inviteCarrier (ETRN.ETRN e) + WHEN ETRN.provider(e) == ETRN.ETRNProvider.di
         RETURN;
     }
 
-    checkCounteragent(guidBoxId(diadocBoxId(ETRN.consignee(e))), carrierT3Box(e), 'Т3, ' + ETRN.captionMessage(e), 'перевозчик');
+    checkCounteragent(diadocBox(ETRN.consignee(e)), carrierT3Box(e), 'Т3, ' + ETRN.captionMessage(e), 'перевозчик');
 
-    // итог - в nested-свойство: counteragentCheckPassed в новую сессию не протягивается. Успех важнее
-    // промежуточных ошибок: при встречном приглашении связь устанавливается сразу
-    counteragentCheckMessage() <- OVERRIDE TEXT(ETRN.captionMessage(e) + ': партнёрство с перевозчиком подтверждено') IF counteragentCheckPassed(),
+    // итог - в nested-свойство: локальные флаги в новую сессию не протягиваются
+    counteragentCheckMessage() <- OVERRIDE
+        TEXT(ETRN.captionMessage(e) + ': отправлен запрос на партнёрство с перевозчиком (ожидает подтверждения)') IF counteragentCurrentStatus() == 'IsInvitedByMe',
+        TEXT(ETRN.captionMessage(e) + ': партнёрство с перевозчиком подтверждено') IF counteragentCheckPassed(),
         counteragentCheckMessage();
 
     NEWSESSION {
@@ -180,12 +191,14 @@ DESIGN incomingEtrn {
 }
 
 // ------------------------- Партнёрство с перевозчиком в списке ЭТрН ------------------------- //
+carrierStatusBox (ETRN.ETRN e) = OVERRIDE carrierT3Box(e), carrierDiadocBox(e);
+
 carrierCounteragentStatus (ETRN.ETRN e) = counteragentStatus(
     organization(diadocBox(IF ETRN.roleConsignee(e) THEN ETRN.consignee(e) ELSE ETRN.shipper(e))),
-    organization(carrierT3Box(e)));
+    organization(carrierStatusBox(e)));
 
 nameCarrierCounteragentStatus 'Партнерство с перевозчиком' (ETRN.ETRN e) = OVERRIDE ISTRING[100](caption(carrierCounteragentStatus(e))),
-    ISTRING[100]('Нет в списке контрагентов') IF carrierT3Box(e),
+    ISTRING[100]('Нет в списке контрагентов') IF carrierStatusBox(e),
     ISTRING[100]('Не найден ящик перевозчика') IF ETRN.nameCarrier(e) CHARWIDTH 20;
 
 backgroundCarrierCounteragent (ETRN.ETRN e) = RGB(255, 200, 200) IF ETRN.isOpened(e) AND ETRN.provider(e) == ETRN.ETRNProvider.diadoc AND

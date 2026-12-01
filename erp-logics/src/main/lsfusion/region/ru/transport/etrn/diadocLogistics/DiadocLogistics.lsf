@@ -352,14 +352,14 @@ diadocAcquireOrganization 'Пригласить в контрагенты Диа
 
 // статус партнёрства с ящиком контрагента (NULL - проверка не удалась)
 counteragentCurrentStatus = DATA LOCAL STRING ();
-diadocGetCounteragentStatus (STRING myBoxGuid, STRING counteragentBoxGuid) {
+diadocGetCounteragentStatus (Box myBox, Box counteragentBox) {
     counteragentCurrentStatus() <- NULL;
     FOR User u == userDiadocETRN() DO {
         getToken(u);
         LOCAL result = FILE ();
         TRY {
-            EXTERNAL HTTP GET url() + '/V3/GetCounteragent?myBoxId=' + myBoxGuid +
-                '&counteragentBoxId=' + counteragentBoxGuid
+            EXTERNAL HTTP GET url() + '/V3/GetCounteragent?myBoxId=' + guidBoxId(boxId(myBox)) +
+                '&counteragentBoxId=' + guidBoxId(boxId(counteragentBox))
                 HEADERS httpHeadersToken TO result;
             IMPORT JSON FROM result() FIELDS () STRING[100] CurrentStatus DO
                 counteragentCurrentStatus() <- STRING(CurrentStatus);
@@ -367,12 +367,22 @@ diadocGetCounteragentStatus (STRING myBoxGuid, STRING counteragentBoxGuid) {
             // 404 с "Trust relationship ... not found" - легитимное "нет в списке контрагентов",
             // отдаём статусом; прочая HTTP-ошибка - CheckFailed, отправка обречена и прерывается
             fileToString(result(), 'UTF-8');
-            IF STRING(statusHttp()) == '404' AND resultString() LIKE '%Trust relationship%' THEN
+            IF STRING(statusHttp()) == '404' AND resultString() LIKE '%Trust relationship%' THEN {
                 counteragentCurrentStatus() <- 'NotInCounteragentList';
-            ELSE IF statusHttp() THEN {
+            } ELSE IF statusHttp() THEN {
                 counteragentCurrentStatus() <- 'CheckFailed';
                 MESSAGE 'Ошибка проверки партнёрства (Диадок): ' +
                     (OVERRIDE statusHttp() + ' ' + resultString(), messageCaughtException()) NOWAIT;
+            }
+        }
+        // обновляем локальный кэш партнёрства, не дожидаясь полного getCounteragents
+        FOR CounteragentStatus s == counteragentStatus(counteragentCurrentStatus()) AND
+            Organization myOrg == organization(myBox) AND
+            Organization caOrg == organization(counteragentBox) AND
+            NOT counteragentStatus(myOrg, caOrg) == s DO {
+            NEWSESSION {
+                counteragentStatus(myOrg, caOrg) <- s;
+                APPLY;
             }
         }
     }
@@ -384,11 +394,12 @@ counteragentCheckPassed = DATA LOCAL BOOLEAN ();
 
 // приглашение стороне перевозки. У открытого ящика связь устанавливается сразу, поэтому
 // статус перезапрашиваем: тогда отправку документа прерывать незачем
-acquireCounteragentSide (Box counteragentBox, STRING myBoxGuid, STRING title, STRING side) {
-    IF NOT organization(counteragentBox) THEN
+acquireCounteragentSide (Box myBox, Box counteragentBox, STRING title, STRING side) {
+    IF NOT organization(counteragentBox) THEN {
         counteragentCheckMessage() <- TEXT('Приглашение не отправлено: у ящика стороны (' + side + ') нет организации в справочнике Диадока');
+    }
     FOR Organization org == organization(counteragentBox) DO
-        diadocAcquireOrganization(org, myBoxGuid);
+        diadocAcquireOrganization(org, guidBoxId(boxId(myBox)));
     IF NOT acquireCounteragentSent() THEN {
         // причину обычно записал diadocAcquireOrganization; если нет - хотя бы сам факт
         counteragentCheckMessage() <- OVERRIDE counteragentCheckMessage(),
@@ -401,40 +412,47 @@ acquireCounteragentSide (Box counteragentBox, STRING myBoxGuid, STRING title, ST
 
     // статус партнёрства и решает, примет ли Диадок документ: при нашем непринятом приглашении
     // (IsInvitedByMe) принимает с предупреждением - 22.09 Т3 ушёл и этап продвинулся событием
-    diadocGetCounteragentStatus(myBoxGuid, guidBoxId(boxId(counteragentBox)));
-    IF counteragentCurrentStatus() == 'IsMyCounteragent' OR counteragentCurrentStatus() == 'IsInvitedByMe' THEN
+    diadocGetCounteragentStatus(myBox, counteragentBox);
+    IF counteragentCurrentStatus() == 'IsMyCounteragent' OR counteragentCurrentStatus() == 'IsInvitedByMe' THEN {
         counteragentCheckPassed() <- TRUE;
-    ELSE {
+    } ELSE {
         counteragentCheckMessage() <- TEXT('Приглашение стороне (' + side + ') отправлено, но ещё не зарегистрировано в Диадоке. Повторите отправку документа (' + title + ') через минуту');
         MESSAGE counteragentCheckMessage() NOWAIT;
     }
 }
 
 // Итог - в counteragentCheckPassed: RETURN отсюда вызывающую отправку не прерывает.
-checkCounteragent (STRING myBoxGuid, Box counteragentBox, STRING title, STRING side) {
+checkCounteragent (Box myBox, Box counteragentBox, STRING title, STRING side) {
     counteragentCheckPassed() <- NULL;
     counteragentCheckMessage() <- NULL;
-    diadocGetCounteragentStatus(myBoxGuid, guidBoxId(boxId(counteragentBox)));
+    diadocGetCounteragentStatus(myBox, counteragentBox);
     IF counteragentCurrentStatus() == 'CheckFailed' THEN {   // сообщение уже показано
         counteragentCheckMessage() <- TEXT('Не удалось проверить партнёрство со стороной (' + side + ') в Диадоке');
         RETURN;
     }
     // встречное приглашение подтверждает связь сразу
-    IF counteragentCurrentStatus() == 'InvitesMe' THEN
+    IF counteragentCurrentStatus() == 'InvitesMe' THEN {
         FOR Organization org == organization(counteragentBox) DO
-            diadocAcquireOrganization(org, myBoxGuid);
-    IF counteragentCurrentStatus() == 'IsInvitedByMe' THEN
+            diadocAcquireOrganization(org, guidBoxId(boxId(myBox)));
+        IF acquireCounteragentSent() THEN {
+            diadocGetCounteragentStatus(myBox, counteragentBox);
+        }
+    }
+    IF counteragentCurrentStatus() == 'IsInvitedByMe' THEN {
         MESSAGE 'Сторона (' + side + ') еще не приняла приглашение в контрагенты: документ (' + title +
             ') будет доставлен и будет ожидать подтверждения партнёрства (Диадок покажет предупреждение)' NOWAIT;
+    }
     IF counteragentCurrentStatus() AND NOT (counteragentCurrentStatus() == 'IsMyCounteragent' OR
         counteragentCurrentStatus() == 'InvitesMe' OR counteragentCurrentStatus() == 'IsInvitedByMe') THEN {
         // ELSE без скобок прилипает к ASK, а не к IF: при выключенном вопросе приглашение не уходило вовсе
         IF askAcquireCounteragentETRN() THEN {
             ASK 'Партнёрство со стороной (' + side + ') в Диадоке не установлено - без него документ (' + title + ') не будет принят.
 Отправить приглашение в контрагенты?' DO
-                acquireCounteragentSide(counteragentBox, myBoxGuid, title, side);
+                acquireCounteragentSide(myBox, counteragentBox, title, side);
             ELSE counteragentCheckMessage() <- TEXT('Приглашение стороне (' + side + ') не отправлено: отказ пользователя');
-        } ELSE acquireCounteragentSide(counteragentBox, myBoxGuid, title, side);
+        } ELSE {
+            acquireCounteragentSide(myBox, counteragentBox, title, side);
+        }
         RETURN;   // при мгновенной связи флаг уже выставлен приглашением
     }
     counteragentCheckPassed() <- TRUE;
