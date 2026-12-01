@@ -447,6 +447,7 @@ needCustomPrint = ABSTRACT BOOLEAN (LabelTransaction);
 customPrint  ABSTRACT (LabelTransaction);
 
 labelPrintAuto = DATA LOCAL NESTED BOOLEAN ();
+labelPrintServer = DATA LOCAL NESTED BOOLEAN ();
 lCustomPrinter = DATA LOCAL NESTED STRING[250]();
 customPrinter(LabelTransaction l) = OVERRIDE lCustomPrinter(), customPrinter(labelType(l), currentComputer());
 
@@ -456,7 +457,9 @@ print(LabelTransaction t)  {
         IF needCustomPrint(t) THEN
             customPrint(t);
         ELSE
-            IF labelPrintAuto() THEN {
+            IF labelPrintServer() THEN {
+                PRINT SERVER printLabelTransaction OBJECTS l = t TO customPrinter(t);
+            } ELSE IF labelPrintAuto() THEN {
                 PRINT printLabelTransaction OBJECTS l = t NOPREVIEW TO customPrinter(t);
             } ELSE {
                 PRINT printLabelTransaction OBJECTS l = t TO customPrinter(t);
