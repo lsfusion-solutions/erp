@@ -132,7 +132,7 @@ public class UKM4MySQLHandler extends DefaultCashRegisterHandler<UKM4MySQLSalesB
                                         transaction.departmentNumberGroupCashRegister : transaction.nppGroupMachinery;
 
                                 Exception exception = null;
-                                try(Connection conn = DriverManager.getConnection(params.connectionString, params.user, params.password)) {
+                                try(Connection conn = params.getConnection()) {
 
                                     if (version == null)
                                         version = getVersion(conn);
@@ -225,7 +225,7 @@ public class UKM4MySQLHandler extends DefaultCashRegisterHandler<UKM4MySQLSalesB
                     }
 
                     if (params.connectionString != null) {
-                        try (Connection conn = DriverManager.getConnection(params.connectionString, params.user, params.password)) {
+                        try (Connection conn = params.getConnection()) {
                             processTransactionLogger.info(logPrefix + String.format("export to table signal %s records", versionTransactionMap.size()));
                             sendTransactionBatchMap.putAll(waitSignals(conn, versionTransactionMap, timeout));
                         }
@@ -961,7 +961,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
             Connection conn = null;
             if (params.connectionString != null) {
                 try {
-                    conn = DriverManager.getConnection(params.connectionString, params.user, params.password);
+                    conn = params.getConnection();
 
                     checkCashDocumentColumnsAndIndices(conn);
 
@@ -1029,7 +1029,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
             UKM4MySQLConnectionString params = new UKM4MySQLConnectionString(directory, 1);
             if (params.connectionString != null && !cashDocumentList.isEmpty()) {
 
-                try(Connection conn = DriverManager.getConnection(params.connectionString, params.user, params.password)) {
+                try(Connection conn = params.getConnection()) {
                     conn.setAutoCommit(false);
                     try(PreparedStatement ps = conn.prepareStatement("UPDATE moneyoperation SET ext_processed = 1 WHERE id = ? AND cash_id = ?")) {
                         for (CashDocument cashDocument : cashDocumentList) {
@@ -1066,7 +1066,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
                     Connection conn = null;
                     PreparedStatement ps = null;
                     try {
-                        conn = DriverManager.getConnection(params.connectionString, params.user, params.password);
+                        conn = params.getConnection();
 
                         int version = getVersion(conn);
                         version++;
@@ -1160,7 +1160,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
                 if (params.connectionString == null) {
                     deleteBarcodeLogger.error("No importConnectionString in ukm4MySQLSettings found");
                 } else {
-                    try (Connection conn = DriverManager.getConnection(params.connectionString, params.user, params.password)) {
+                    try (Connection conn = params.getConnection()) {
                         conn.setAutoCommit(false);
                         Integer version = getVersion(conn) + 1;
 
@@ -1225,7 +1225,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
 
                 try {
                     sendSalesLogger.info(String.format(logPrefix + "connecting to %s", params.connectionString));
-                    conn = DriverManager.getConnection(params.connectionString, params.user, params.password);
+                    conn = params.getConnection();
                     checkSalesColumnsAndIndices(conn);
                     salesBatch = readSalesInfoFromSQL(conn, weightCode, usePieceCode, machineryMap, cashPayments, cardPayments, giftCardPayments, customPayments,
                             giftCardList, useBarcodeAsId, appendBarcode, useShiftNumberAsNumberZReport, zeroPaymentForZeroSumReceipt,
@@ -1534,7 +1534,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
                 try {
                     UKM4MySQLConnectionString params = new UKM4MySQLConnectionString(directory, 1);
                     if (params.connectionString != null) {
-                        conn = DriverManager.getConnection(params.connectionString, params.user, params.password);
+                        conn = params.getConnection();
                         String dateFrom = requestExchange.dateFrom.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
                         String dateTo = requestExchange.dateTo.plusDays(1).format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
 
@@ -1602,7 +1602,7 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
                 PreparedStatement ps = null;
 
                 try {
-                    conn = DriverManager.getConnection(params.connectionString, params.user, params.password);
+                    conn = params.getConnection();
 
                     conn.setAutoCommit(false);
                     ps = conn.prepareStatement("UPDATE receipt SET ext_processed = 1 WHERE id = ? AND cash_id = ?");
