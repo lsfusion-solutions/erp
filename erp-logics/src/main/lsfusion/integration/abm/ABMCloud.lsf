@@ -5,12 +5,14 @@ REQUIRE SkuLedger, Barcode, Range, PricingPurchase, PurchaseDemand, PurchaseSche
 
 NAMESPACE Integration;
 
+TABLE abmSettings() NODEFAULT;
 
-connectionStringABM 'Строка подключения (ftp://username:password@host:port/path/)' = DATA STRING[250]();
-exportPostABMPath 'POST запрос' = DATA STRING[250] ();
 
-pathLocalCopies 'Путь для локальных копий (с /)' = DATA STRING[250]();
-countDaysLocalCopies 'К-во дней для хранения локальных копий' = DATA INTEGER ();
+connectionStringABM 'Строка подключения (ftp://username:password@host:port/path/)' = DATA STRING[250]() TABLE abmSettings;
+exportPostABMPath 'POST запрос' = DATA STRING[250] () TABLE abmSettings;
+
+pathLocalCopies 'Путь для локальных копий (с /)' = DATA STRING[250]() TABLE abmSettings;
+countDaysLocalCopies 'К-во дней для хранения локальных копий' = DATA INTEGER () TABLE abmSettings;
 
 EXTEND FORM integrationData
     PROPERTIES() connectionStringABM, exportPostABMPath, pathLocalCopies, countDaysLocalCopies
@@ -172,7 +174,7 @@ scheduleOrder = DATA  Purchase.ScheduleOrder(Stock, Stock, Separation) TABLE sch
 countStockSO = GROUP SUM 1 BY scheduleOrder(Stock st, Stock ss, Separation sep);
 countLegalentitySO = GROUP SUM 1 BY scheduleOrder(Stock st, LegalEntity ss, Separation sep);
 
-skipDeleteSO = DATA BOOLEAN ();
+skipDeleteSO = DATA BOOLEAN () TABLE abmSettings;
 CONSTRAINT DROPPED(Purchase.ScheduleOrder o AS Purchase.ScheduleOrder) AND (PREV(countStockSO(o)) OR PREV(countLegalentitySO(o))) AND NOT skipDeleteSO()
     MESSAGE 'Запрещено удалять графики заказов, которые были выгружены в ABM. Чтобы сделать их неактивными, надо заполнить поле "Дата окончания" в графике датой меньше текущей.';
 
@@ -1219,7 +1221,7 @@ FORM answerABM
     PROPERTIES() IN error title, message
 ;
 
-tokenABM 'Токен ABM API' = DATA STRING[255]() ECHO ;
+tokenABM 'Токен ABM API' = DATA STRING[255]() ECHO TABLE abmSettings ;
 
 name_ABM = DATA LOCAL STRING();
 type_ABM = DATA LOCAL STRING();

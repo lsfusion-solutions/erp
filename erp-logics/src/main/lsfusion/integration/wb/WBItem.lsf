@@ -29,8 +29,8 @@ itemSubGroup = DATA ItemSubGroup (Item) NONULL DELETE;
 nameItemSubGroup 'Предмет' (Item i) = name(itemSubGroup(i));
 nameItemGroup 'Категория' (Item i) = name(itemGroup(itemSubGroup(i)));
 idItemGroup 'Код категории' (Item i) = id(itemGroup(itemSubGroup(i)));
-freeItemLimits 'Бесплатный лимит' = DATA STRING ();
-paidItemLimits 'Платный лимит' = DATA STRING ();
+freeItemLimits 'Бесплатный лимит' = DATA STRING () TABLE settings;
+paidItemLimits 'Платный лимит' = DATA STRING () TABLE settings;
 isTrash 'В корзине' = DATA BOOLEAN (Item);
 isDeleted 'Удалён в ERP' = DATA BOOLEAN (Item);
 
@@ -89,7 +89,7 @@ changePrimary(Barcode barcode, Size s)  {
 
 barcodePrimary 'Штрихкод' (Size s) = GROUP MAX id(Barcode b) IF size(b) == s AND primary(b);
 
-sendAllBarcodes 'Передавать все штрихкоды при создании карточки' = DATA BOOLEAN ();
+sendAllBarcodes 'Передавать все штрихкоды при создании карточки' = DATA BOOLEAN () TABLE settings;
 
 isPrimaryBarcodeERP (Barcode b) = Barcode.primary(Barcode.barcode(STRING[15](id(b))));
 
@@ -1279,7 +1279,7 @@ isEndlessDocument = DATA LOCAL BOOLEAN (INTEGER);
 statusDocument = DATA LOCAL INTEGER (INTEGER);
 reasonDocument = DATA LOCAL STRING (INTEGER);
 
-dataPostItemsLimit = DATA INTEGER ();
+dataPostItemsLimit = DATA INTEGER () TABLE settings;
 postItemsLimit 'Лимит для получения списка карточек товаров' = OVERRIDE dataPostItemsLimit(), 100;
 
 FORM importItems
@@ -1444,7 +1444,7 @@ CLASS DescriptionCheckWB 'Сверка описания с WB' {
     erp 'Сверять, при изменении и в ERP, и на WB брать из ERP'
 }
 
-descriptionCheckWB = DATA DescriptionCheckWB ();
+descriptionCheckWB = DATA DescriptionCheckWB () TABLE settings;
 nameDescriptionCheckWB 'Сверка описания с WB' () = caption(descriptionCheckWB());
 
 descriptionSyncWB 'Описание на WB при последней синхронизации' = DATA STRING (Item);
@@ -1489,7 +1489,7 @@ confirmSentDescriptionWB (Item i) {
 
 // Разрешительные документы карточки. По умолчанию документы уходят на WB характеристиками
 
-sendDocumentsWB 'Передавать разрешительные документы блоком «Документы»' = DATA BOOLEAN ();
+sendDocumentsWB 'Передавать разрешительные документы блоком «Документы»' = DATA BOOLEAN () TABLE settings;
 
 CLASS ItemDocument 'Разрешительный документ WB';
 item = DATA Item (ItemDocument) NONULL DELETE;
@@ -1823,7 +1823,7 @@ postItems 'Получить список карточек товаров' () {
     }
 }
 
-dataPostTrashItemsLimit = DATA INTEGER ();
+dataPostTrashItemsLimit = DATA INTEGER () TABLE settings;
 postTrashItemsLimit 'Лимит для получения списка карточек товаров в корзине' = OVERRIDE dataPostTrashItemsLimit(), 100;
 
 postTrashItems 'Получить список карточек товаров в корзине' () {
@@ -1963,7 +1963,7 @@ postTrashItems 'Получить список карточек товаров в
 nmIDs = DATA LOCAL STRING(INTEGER);
 data = DATA LOCAL STRING();
 
-dataPostTransferItemsLimit = DATA INTEGER ();
+dataPostTransferItemsLimit = DATA INTEGER () TABLE settings;
 postTransferItemsLimit 'Лимит для переноса карточек товаров в корзину' = OVERRIDE dataPostTransferItemsLimit(), 1000;
 
 postTransferItems 'Перенос карточек товаров в корзину' () {
@@ -2035,7 +2035,7 @@ postTransferItems 'Перенос карточек товаров в корзи�
     }
 }
 
-dataPostRecoverItemsLimit = DATA INTEGER ();
+dataPostRecoverItemsLimit = DATA INTEGER () TABLE settings;
 postRecoverItemsLimit 'Лимит для восстановления карточек товаров из корзины' = OVERRIDE dataPostRecoverItemsLimit(), 1000;
 
 postRecoverItems 'Восстановление карточек товаров из корзины' () {
@@ -2278,7 +2278,7 @@ FORM uploadItems
     FILTERS itemWB(size) == i AND hasSizes(itemWB(size))
 ;
 
-dataUploadItemsLimit = DATA INTEGER ();
+dataUploadItemsLimit = DATA INTEGER () TABLE settings;
 uploadItemsLimit 'Лимит для создания новых карточек' = OVERRIDE dataUploadItemsLimit(), 100;
 
 uploadItems 'Создание новых карточек' () {
@@ -2546,7 +2546,7 @@ updateItem 'Обновить карточку товара' (Item item) {
     }
 }
 
-dataUpdateItemsLimit = DATA INTEGER ();
+dataUpdateItemsLimit = DATA INTEGER () TABLE settings;
 updateItemsLimit 'Лимит для обновления карточек товаров' = OVERRIDE dataUpdateItemsLimit(), 3000;
 
 updateItem 'Обновить карточки товаров' () {

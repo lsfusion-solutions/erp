@@ -4,20 +4,20 @@ REQUIRE Utils, LotBy, LegalEntity;
 
 NAMESPACE EZ;
 
-TABLE authentication() NODEFAULT;
+TABLE settings() NODEFAULT;
 
-urlEZ 'Url к Web-сервису ГИС "Электронный знак"' = DATA STRING () TABLE authentication;
-testWebService 'Тестовый Web-сервис' = DATA BOOLEAN () TABLE authentication;
-usernameEZ 'Пользователь для API ЭЗ' = DATA STRING() TABLE authentication;
-passwordEZ 'Пароль для API ЭЗ' = DATA STRING() ECHO TABLE authentication;
-hostEZ 'Host' = DATA STRING () TABLE authentication;
-token 'Токен' = DATA STRING () ECHO TABLE authentication;
-tokenDateTime 'Время получения токена' = DATA DATETIME () TABLE authentication;
+urlEZ 'Url к Web-сервису ГИС "Электронный знак"' = DATA STRING () TABLE settings;
+testWebService 'Тестовый Web-сервис' = DATA BOOLEAN () TABLE settings;
+usernameEZ 'Пользователь для API ЭЗ' = DATA STRING() TABLE settings;
+passwordEZ 'Пароль для API ЭЗ' = DATA STRING() ECHO TABLE settings;
+hostEZ 'Host' = DATA STRING () TABLE settings;
+token 'Токен' = DATA STRING () ECHO TABLE settings;
+tokenDateTime 'Время получения токена' = DATA DATETIME () TABLE settings;
 
-tokenLifetimeEZ 'Время жизни токена, сек (0 - авторизация перед каждым запросом)' = DATA INTEGER () TABLE authentication;
+tokenLifetimeEZ 'Время жизни токена, сек (0 - авторизация перед каждым запросом)' = DATA INTEGER () TABLE settings;
 isFreshToken (DATETIME dt) = secondsBetweenDates(currentDateTime(), dt) < (OVERRIDE tokenLifetimeEZ(), 300);
 
-ezToken() = DATA LOCAL STRING () TABLE authentication;
+ezToken() = DATA LOCAL STRING ();
 
 // при всех использованиях сначала заполнять ezToken
 ezHeadersLotOrder (TEXT name) = CASE
@@ -82,7 +82,7 @@ dataPasswordEZ 'Пароль для API ЭЗ' = DATA STRING(LegalEntity) ECHO;
 dataToken 'Токен' = DATA STRING (LegalEntity) ECHO;
 dataTokenDateTime 'Время получения токена' = DATA DATETIME (LegalEntity);
 
-useEZLegalEntity 'Использовать организации' = DATA BOOLEAN ();
+useEZLegalEntity 'Использовать организации' = DATA BOOLEAN () TABLE settings;
 defaultEZLegalEntity 'По умолчанию' = DATA BOOLEAN (LegalEntity);
 defaultEZLegalEntity() = GROUP MIN LegalEntity le IF defaultEZLegalEntity(le);
 
@@ -146,7 +146,7 @@ passwordEZ 'Пароль для API ЭЗ' = DATA STRING(CustomUser) ECHO;
 token 'Токен' = DATA STRING (CustomUser) ECHO;
 tokenDateTime 'Время получения токена' = DATA DATETIME (CustomUser);
 
-useEZCustomUser 'Использовать пользователей' = DATA BOOLEAN ();
+useEZCustomUser 'Использовать пользователей' = DATA BOOLEAN () TABLE settings;
 
 EXTEND FORM integrationData
     PROPERTIES useEZCustomUser()
@@ -232,7 +232,7 @@ commonGetToken() {
     commonGetToken(defaultEZLegalEntity());
 }
 
-useContourV3EZ 'Использовать Контур V3 (Представление Б)' = DATA BOOLEAN () TABLE authentication;
+useContourV3EZ 'Использовать Контур V3 (Представление Б)' = DATA BOOLEAN () TABLE settings;
 
 EXTEND FORM integrationData
     PROPERTIES() useContourV3EZ
@@ -245,17 +245,17 @@ rub 'Рубли (цена за базовую единицу до)' (NUMERIC n) 
 kop 'Копейки (цена за базовую единицу до)' (NUMERIC n) = lpad((OVERRIDE STRING[2](round0(abs(rub(n) (-) n) * 100.0)), '' IF n), 2, '0');
 
 // Индивидуальные настройки V3 по методам (для поэтапного тестирования)
-dataUseV3ShipsAddEZ 'V3: ships/add (отправка отгрузки)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3ShipsTakeEZ 'V3: ships/list + ships/take (приёмка)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3ReportsAddMarkEZ 'V3: reports/addMark (отчёт о маркировке)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3OrdersAddGroupEZ 'V3: orders/addGroupOrder (групповой заказ КМ)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3OrdersListEZ 'V3: orders/list + скачивание КМ' = DATA BOOLEAN () TABLE authentication;
-dataUseV3OrdersAddEZ 'V3: orders/add (заказ SSCC)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3LabelsAddAggregateEZ 'V3: labels/addAggregate (агрегирование кит)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3ReportsAddAggregateEZ 'V3: reports/addAggregate (агрегирование лотов)' = DATA BOOLEAN () TABLE authentication;
-dataUseV3ReportsAggregateDeleteEZ 'V3: reports/aggregateDelete (разагрегирование)' = DATA BOOLEAN () TABLE authentication;
+dataUseV3ShipsAddEZ 'V3: ships/add (отправка отгрузки)' = DATA BOOLEAN () TABLE settings;
+dataUseV3ShipsTakeEZ 'V3: ships/list + ships/take (приёмка)' = DATA BOOLEAN () TABLE settings;
+dataUseV3ReportsAddMarkEZ 'V3: reports/addMark (отчёт о маркировке)' = DATA BOOLEAN () TABLE settings;
+dataUseV3OrdersAddGroupEZ 'V3: orders/addGroupOrder (групповой заказ КМ)' = DATA BOOLEAN () TABLE settings;
+dataUseV3OrdersListEZ 'V3: orders/list + скачивание КМ' = DATA BOOLEAN () TABLE settings;
+dataUseV3OrdersAddEZ 'V3: orders/add (заказ SSCC)' = DATA BOOLEAN () TABLE settings;
+dataUseV3LabelsAddAggregateEZ 'V3: labels/addAggregate (агрегирование кит)' = DATA BOOLEAN () TABLE settings;
+dataUseV3ReportsAddAggregateEZ 'V3: reports/addAggregate (агрегирование лотов)' = DATA BOOLEAN () TABLE settings;
+dataUseV3ReportsAggregateDeleteEZ 'V3: reports/aggregateDelete (разагрегирование)' = DATA BOOLEAN () TABLE settings;
 // dataUseV3LabelsStatusEZ удалён: /v3/labels/ снят с 1 июня 2026, всегда используется /v2/labels/
-dataUseV3ReportsListEZ 'V3: reports/list (статус отчёта)' = DATA BOOLEAN () TABLE authentication;
+dataUseV3ReportsListEZ 'V3: reports/list (статус отчёта)' = DATA BOOLEAN () TABLE settings;
 
 useV3ShipsAddEZ 'V3: ships/add (отправка отгрузки)' () = OVERRIDE dataUseV3ShipsAddEZ(), useContourV3EZ();
 useV3ShipsTakeEZ 'V3: ships/list + ships/take (приёмка)' () = OVERRIDE dataUseV3ShipsTakeEZ(), useContourV3EZ();

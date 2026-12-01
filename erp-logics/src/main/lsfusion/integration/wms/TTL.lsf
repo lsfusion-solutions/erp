@@ -4,6 +4,8 @@ REQUIRE Warehouse, WMSIntegrationCustom, PurchaseShipment, PurchaseSaleReturnInv
 
 NAMESPACE Integration;
 
+TABLE ttlSettings() NODEFAULT;
+
 isTTL 'Склад логистического оператора (TTL)' = DATA BOOLEAN (Warehouse);
 idTTL 'Код склада логистического оператора' = DATA INTEGER (Warehouse);
 
@@ -34,12 +36,12 @@ META defineTTLWarehouse(NS, stock, class, obj, cont)
     }
 END
     
-sqlHostTTL 'Хост:Порт' = DATA STRING[100]();
-sqlDbNameTTL 'БД' = DATA STRING[100]();
-sqlUsernameTTL 'Имя пользователя' = DATA STRING[100]();
-sqlPasswordTTL 'Пароль' = DATA STRING[100]() ECHO;
+sqlHostTTL 'Хост:Порт' = DATA STRING[100]() TABLE ttlSettings;
+sqlDbNameTTL 'БД' = DATA STRING[100]() TABLE ttlSettings;
+sqlUsernameTTL 'Имя пользователя' = DATA STRING[100]() TABLE ttlSettings;
+sqlPasswordTTL 'Пароль' = DATA STRING[100]() ECHO TABLE ttlSettings;
 
-customerCodeTTL 'Код заказчика' = DATA INTEGER ();
+customerCodeTTL 'Код заказчика' = DATA INTEGER () TABLE ttlSettings;
 
 EXTEND FORM integrationData 
     PROPERTIES() sqlHostTTL, sqlDbNameTTL, sqlUsernameTTL, sqlPasswordTTL, customerCodeTTL
@@ -516,7 +518,7 @@ exportBatchPriceTTLCustom  INTERNAL 'lsfusion.erp.integration.wms.ttl.ExportBatc
 
 status 'Статус выгрузки ТТЛ' = DATA INTEGER (Purchase.Order) IN wms;
 
-skipCheckStatus 'Отключить проверку "Обработан логистичесим оператором"' = DATA BOOLEAN ();
+skipCheckStatus 'Отключить проверку "Обработан логистичесим оператором"' = DATA BOOLEAN () TABLE ttlSettings;
 
 EXTEND FORM options
     PROPERTIES () skipCheckStatus
@@ -761,7 +763,7 @@ EXTEND FORM consignmentDashboard
 ;
 
 
-dataCountDaysCheckStatus = DATA INTEGER ();
+dataCountDaysCheckStatus = DATA INTEGER () TABLE ttlSettings;
 countDaysCheckStatus 'Количество дней для проверки статуса'() = OVERRIDE dataCountDaysCheckStatus(), 1;
 
 EXTEND FORM integrationData

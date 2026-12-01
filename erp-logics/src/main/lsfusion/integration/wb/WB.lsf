@@ -4,6 +4,8 @@ REQUIRE SystemEvents, LogTools, Dashboard;
 
 NAMESPACE WB;
 
+TABLE settings() NODEFAULT;
+
 NAVIGATOR {
     dashboardNavigator {
         NEW FOLDER WBNavigator 'WB' FIRST WINDOW toolbar;
@@ -30,15 +32,15 @@ httpHeaders = DATA LOCAL NESTED TEXT(TEXT);
 
 @defineLogRotate(WB, 5, weekly);
 
-domain 'Домен' = DATA STRING();
-sandbox 'Режим песочницы(тестовый)' = DATA BOOLEAN ();
-tokenWB 'Токен (общий)' = DATA TEXT ();
+domain 'Домен' = DATA STRING() TABLE settings;
+sandbox 'Режим песочницы(тестовый)' = DATA BOOLEAN () TABLE settings;
+tokenWB 'Токен (общий)' = DATA TEXT () TABLE settings;
 tokenCategoryRequest 'Токен' = DATA STRING(CategoryRequest);
 token 'Токен'(CategoryRequest cr) = STRING(OVERRIDE tokenCategoryRequest(cr), tokenWB());
 urlId 'Подстрока' = DATA STRING(CategoryRequest); 
 url 'URL' (CategoryRequest cr)= CONCAT '', 'https://', urlId(cr), '-sandbox' IF sandbox(),'.',domain(); 
 
-defaultSet = DATA BOOLEAN ();
+defaultSet = DATA BOOLEAN () TABLE settings;
 
 CLASS StatusHTTP 'Статус HTTP' {
     successfully '200',
@@ -230,7 +232,7 @@ DESIGN integrationData {
     }
 }
 
-isUnloadItemERPWB 'Выгружать товары, привязанные к ERP' = DATA BOOLEAN ();
+isUnloadItemERPWB 'Выгружать товары, привязанные к ERP' = DATA BOOLEAN () TABLE settings;
 
 EXTEND FORM options
     PROPERTIES isUnloadItemERPWB()

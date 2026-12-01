@@ -1114,7 +1114,7 @@ DESIGN Purchase.userInvoice {
 allowConsignmentVetis() += TRUE;
 
 // после проведения документа запросы в Ветис по нему не отправляются
-forbidPostedProcessGestori 'Запрет отправки запросов в Ветис по проведенному документу' = DATA BOOLEAN ();
+forbidPostedProcessGestori 'Запрет отправки запросов в Ветис по проведенному документу' = DATA BOOLEAN () TABLE settings;
 
 // накладная закупки, созданная из накладной продажи, проводится вместе с ней, а гашение ВСД выполняется при проведении
 VetisPurchase.lockedDetailVetis(Purchase.ShipmentDetail d) += Purchase.isPosted(d) AND forbidPostedProcessGestori()
@@ -1256,7 +1256,7 @@ CONSTRAINT countInvoiceVDGestori(VetDocument s) > 1
     MESSAGE 'Один ВСД нельзя связывать с разными накладными';
 
 // по настройке: запрет связывать один ВСД с несколькими позициями одного документа (только для подтверждённых ВСД)
-forbidMultiDetailVDGestori 'Запрещать связывать ВСД с несколькими позициями одного документа' = DATA BOOLEAN ();
+forbidMultiDetailVDGestori 'Запрещать связывать ВСД с несколькими позициями одного документа' = DATA BOOLEAN () TABLE settings;
 CONSTRAINT forbidMultiDetailVDGestori() AND countDetailVDInvoiceGestori(Purchase.UserInvoice inv, VetDocument s) > 1
     AND status(s) = VetDocumentStatus.CONFIRMED
     MESSAGE 'Нельзя связывать один ВСД с несколькими позициями одного документа';
@@ -1503,7 +1503,7 @@ percentDiffVolumeInvoiceGestori (Purchase.UserInvoiceDetail d) = CASE
         NUMERIC[16,5](abs(volumeShippedGestori(d) (-) volumeOwnVDInvoiceGestori(d)) * 100.0 / volumeOwnVDInvoiceGestori(d))
     WHEN volumeShippedGestori(d) > 0.0 THEN 100.0;
 
-maxPercentDiffVolumeGestori 'Допустимое расхождение объема с ВСД, %' = DATA NUMERIC[8,2] ();
+maxPercentDiffVolumeGestori 'Допустимое расхождение объема с ВСД, %' = DATA NUMERIC[8,2] () TABLE settings;
 EXTEND FORM options PROPERTIES() maxPercentDiffVolumeGestori;
 
 overPercentDiffVolumeInvoiceGestori (Purchase.UserInvoiceDetail d) =

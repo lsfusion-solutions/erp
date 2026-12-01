@@ -4,7 +4,7 @@ REQUIRE Set10PriceTransaction;
 
 NAMESPACE Set10;
 
-customGroupPicList = DATA CustomGroupType();
+customGroupPicList = DATA CustomGroupType() TABLE settings;
 nameCustomGroupPicList 'Классификатор пиклиста' = name(customGroupPicList());
 
 customGroupPicListLocal = DATA LOCAL NESTED CustomGroupType();
@@ -36,9 +36,9 @@ maxIndexItem(CustomGroup g, DepartmentStore ds) = maxIndexGroup(g, ds) (+) maxIn
 inPage(Item i, INTEGER index, DepartmentStore ds) = indexItem(i, ds) AND indexItem(i, ds) - 1 >= index * 16 AND indexItem(i, ds) - 1 < (index + 1) * 16;
 inPage(CustomGroup g, INTEGER index, DepartmentStore ds) =  indexGroup(g, ds) AND indexGroup(g, ds) - 1 >= index * 16 AND indexGroup(g, ds) - 1 < (index + 1) * 16;
 
-usePrefixCSIAPI 'Использовать префикс при выгрузке ШК для пиклистов (API CSI-K)' = DATA BOOLEAN ();
-prefixCSIAPI 'Префикс ШК' = DATA STRING () CHARWIDTH 10;
-prefixPieceCSIAPI 'Префикс ШК (шт)' = DATA STRING () CHARWIDTH 10;
+usePrefixCSIAPI 'Использовать префикс при выгрузке ШК для пиклистов (API CSI-K)' = DATA BOOLEAN () TABLE settings;
+prefixCSIAPI 'Префикс ШК' = DATA STRING () CHARWIDTH 10 TABLE settings;
+prefixPieceCSIAPI 'Префикс ШК (шт)' = DATA STRING () CHARWIDTH 10 TABLE settings;
 overPrefixCSIAPI (Item i) = IF istartsWith(shortNameUOM(barcode(i)), 'шт') THEN prefixPieceCSIAPI() ELSE prefixCSIAPI();
 
 overContentBarcode = ABSTRACT STRING (Item);
@@ -178,13 +178,13 @@ contentCalcSCO (CustomGroupType gt, DepartmentStore ds) = '\{' + (CONCAT ',' ,
 contentSCO = ABSTRACT CASE STRING (CustomGroupType, DepartmentStore);
 contentSCO (CustomGroupType t, DepartmentStore ds) += WHEN t IS CustomGroupType AND ds IS DepartmentStore THEN STRING (contentCalcSCO(t, ds));
 
-templateGuid 'GUID шаблона пиклиста' = DATA STRING ();
-cashTemplates 'Код шаблона касс' = DATA STRING ();
+templateGuid 'GUID шаблона пиклиста' = DATA STRING () TABLE settings;
+cashTemplates 'Код шаблона касс' = DATA STRING () TABLE settings;
 
-exportCSIAPIurl 'Адрес для API запросов' = DATA STRING ();
+exportCSIAPIurl 'Адрес для API запросов' = DATA STRING () TABLE settings;
 
-useExportCSIAPI 'Использовать API для выгрузки в CSI' = DATA BOOLEAN ();
-isUseShopNumber 'Выгружать номер магазина' = DATA BOOLEAN ();
+useExportCSIAPI 'Использовать API для выгрузки в CSI' = DATA BOOLEAN () TABLE settings;
+isUseShopNumber 'Выгружать номер магазина' = DATA BOOLEAN () TABLE settings;
 
 EXTEND FORM integrationData
     PROPERTIES () templateGuid, cashTemplates, exportCSIAPIurl, usePrefixCSIAPI, prefixCSIAPI, prefixPieceCSIAPI,
@@ -344,7 +344,7 @@ DESIGN groupCashRegister{
     }
 }
 //setTouch
-maxItemsPerPage 'Макс.кол-во элементов на странице' = DATA INTEGER ();
+maxItemsPerPage 'Макс.кол-во элементов на странице' = DATA INTEGER () TABLE settings;
 EXTEND FORM integrationData
     PROPERTIES maxItemsPerPage()
 ;

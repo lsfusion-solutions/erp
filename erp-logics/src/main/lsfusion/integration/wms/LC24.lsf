@@ -5,6 +5,8 @@ REQUIRE Warehouse, Item, LegalEntityBy, SalePack, EDIGLN, EDIGTIN, PurchaseInvoi
 
 NAMESPACE Integration;
 
+TABLE lc24Settings() NODEFAULT;
+
 isLC24 'Склад логистического оператора (ЛЦ24)' = DATA BOOLEAN (Warehouse);
 isCold 'Холодный склад' = DATA BOOLEAN (Warehouse);
 
@@ -12,11 +14,11 @@ EXTEND FORM warehouse
     PROPERTIES (w) isLC24, isCold SHOWIF isLC24(w)
 ;
 
-connectionStringLC24 'Строка подключения (ftp://username:password@host:port/path/)' = DATA STRING[250]();
-inPathLC24 'Путь для выгрузки (с /)' = DATA STRING[100]();
-outPathLC24 'Путь для импорта (с /)' = DATA STRING[100]();
-processedPathLC24 'Путь для обработанных док-тов (file:// или ftp://)' = DATA STRING[100]();
-dataTmpDirLC24 = DATA STRING[250]();
+connectionStringLC24 'Строка подключения (ftp://username:password@host:port/path/)' = DATA STRING[250]() TABLE lc24Settings;
+inPathLC24 'Путь для выгрузки (с /)' = DATA STRING[100]() TABLE lc24Settings;
+outPathLC24 'Путь для импорта (с /)' = DATA STRING[100]() TABLE lc24Settings;
+processedPathLC24 'Путь для обработанных док-тов (file:// или ftp://)' = DATA STRING[100]() TABLE lc24Settings;
+dataTmpDirLC24 = DATA STRING[250]() TABLE lc24Settings;
 tmpDirLC24 'Каталог для временных файлов' () = OVERRIDE dataTmpDirLC24(), '/tmp/';
 
 EXTEND FORM integrationData 
@@ -497,7 +499,7 @@ DESIGN  integrationData {
 }
 
 // состояния
-countDatesImportConditionLC24 'За сколько дней импортировать накладные' = DATA INTEGER ();
+countDatesImportConditionLC24 'За сколько дней импортировать накладные' = DATA INTEGER () TABLE lc24Settings;
 overImportConditionLC24 ABSTRACT (STRING[250]);
 overImportConditionLC24 ABSTRACT ();
 overImportConditionLC24 = DATA LOCAL BOOLEAN (STRING[50]);

@@ -5,6 +5,8 @@ REQUIRE SaleShipment, Warehouse, EDI, WMSIntegrationCustom, SaleOrderRetailPrint
 
 NAMESPACE Integration;
 
+TABLE vladProdSettings() NODEFAULT;
+
 isVPI 'Склад логистического оператора (ВладПродИмпорт)' = ABSTRACT BOOLEAN (Stock) MATERIALIZED;
 isVPI 'Склад логистического оператора (ВладПродИмпорт)' = DATA BOOLEAN (Warehouse);
 isVPI(Warehouse w) += isVPI(w);
@@ -13,7 +15,7 @@ EXTEND FORM warehouse
     PROPERTIES (w) isVPI
 ;
     
-connectionStringVPI 'Строка подключения' = DATA STRING[255] ();
+connectionStringVPI 'Строка подключения' = DATA STRING[255] () TABLE vladProdSettings;
 EXTEND FORM integrationData 
     PROPERTIES () connectionStringVPI
 ;
@@ -32,7 +34,7 @@ DESIGN  integrationData {
 }
 
 //заказ на поставку со склада
-orderPathVPI 'Каталог выгрузки заказов' = DATA STRING[255]();
+orderPathVPI 'Каталог выгрузки заказов' = DATA STRING[255]() TABLE vladProdSettings;
 
 EXTEND FORM integrationData 
     PROPERTIES () orderPathVPI
@@ -119,7 +121,7 @@ exportWMS(Sale.Order order) + {
 }
 
 //импорт корректировки из wms 
-answerPathVPI 'Каталог загрузки скорректированных заказов' = DATA STRING[255]();
+answerPathVPI 'Каталог загрузки скорректированных заказов' = DATA STRING[255]() TABLE vladProdSettings;
 
 EXTEND FORM integrationData 
     PROPERTIES () answerPathVPI
@@ -363,7 +365,7 @@ checkStatusQuantity 'Импортировать кол-во по прихода�
 }
 
 //статусы
-statusPathVPI 'Каталог загрузки статусов' = DATA STRING[255]();
+statusPathVPI 'Каталог загрузки статусов' = DATA STRING[255]() TABLE vladProdSettings;
 
 EXTEND FORM integrationData 
     PROPERTIES () statusPathVPI

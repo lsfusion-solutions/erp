@@ -2,6 +2,8 @@ MODULE TerminalHandler;
 
 REQUIRE Terminal, PriceListAccount, Item, PurchasePack, TerminalPreferences, StockDocumentSkuLedger, LotType;
 
+TABLE settings() NODEFAULT;
+
 processMessage = DATA LOCAL NESTED STRING ();
 
 process 'Обработка документа ТСД' (terminalDocument)  ABSTRACT LIST ( TerminalDocument);
@@ -10,7 +12,7 @@ process (TerminalDocument document) + {
 }; 
 
 //журнал подключений 
-checkIdTerminal 'Ограничение доступа по коду терминала' = DATA BOOLEAN ();
+checkIdTerminal 'Ограничение доступа по коду терминала' = DATA BOOLEAN () TABLE settings;
 
 @defineExternalizable(terminal, STRING[100]);
 blocked 'Заблокирован' = DATA BOOLEAN (Terminal);
@@ -30,9 +32,9 @@ EXTEND FORM groupsTerminal
     PROPERTIES(t) AFTER npp(t) READONLY id, blocked, lastConnectionTime, shortNameLastUser, nameStockLastUser, applicationVersion, deviceModel;
 
 
-hostTerminalServer 'Хост' = DATA STRING[30] ();
-portTerminalServer 'Порт' = DATA INTEGER ();
-restrictLockedUsers 'Запретить доступ заблокированным пользователям' = DATA BOOLEAN ();
+hostTerminalServer 'Хост' = DATA STRING[30] () TABLE settings;
+portTerminalServer 'Порт' = DATA INTEGER () TABLE settings;
+restrictLockedUsers 'Запретить доступ заблокированным пользователям' = DATA BOOLEAN () TABLE settings;
 restricted (CustomUser user) = isLocked(user) AND restrictLockedUsers();
 
 overAccess = ABSTRACT BOOLEAN (Employee, Stock);
@@ -139,8 +141,8 @@ idParentSkuGroup (SkuGroup g) = IF skipIdParent(g) THEN NULL ELSE idParent(g);
 overFilterSkuGroup = ABSTRACT BOOLEAN (SkuGroup);
 filterSkuGroup (SkuGroup g) = OVERRIDE overFilterSkuGroup(g);
 
-sendAllItems 'Загружать в терминал все товары без цен' = DATA BOOLEAN () PREREAD;
-sendOnlyActiveItems 'Загружать только активные товары' = DATA BOOLEAN () PREREAD;
+sendAllItems 'Загружать в терминал все товары без цен' = DATA BOOLEAN () PREREAD TABLE settings;
+sendOnlyActiveItems 'Загружать только активные товары' = DATA BOOLEAN () PREREAD TABLE settings;
 
 useOverPriceInTerminal = ABSTRACT BOOLEAN (Stock) PREREAD;
 overCurrentPriceInTerminal = ABSTRACT NUMERIC[16,4] (Sku, Stock);
@@ -155,21 +157,21 @@ currentPriceInTerminal 'Текущая цена' (Batch batch, Stock stock) = IF
     THEN overCurrentPriceInTerminal(batch, stock)
     ELSE cost(batch) IF stock IS Stock;
 
-useCurrentQuantityInTerminal 'Загружать в терминал текущие остатки' = DATA BOOLEAN () PREREAD;
+useCurrentQuantityInTerminal 'Загружать в терминал текущие остатки' = DATA BOOLEAN () PREREAD TABLE settings;
 @addRoleApplicationSetting(blockCurrentQuantityInTerminal, 'Запретить выгрузку остатков в ТСД', BOOLEAN);
 currentBalance (Barcode barcode, Stock st, CustomUser user) = currentBalance(sku(barcode), st) IF NOT blockCurrentQuantityInTerminal(mainRole(user));
 
-filterCurrentQuantityInTerminal 'Загружать только товары с остатком' = DATA BOOLEAN () PREREAD;
+filterCurrentQuantityInTerminal 'Загружать только товары с остатком' = DATA BOOLEAN () PREREAD TABLE settings;
 currentBalance (Barcode barcode, Stock stock) = currentBalance(sku(barcode), stock);
 activeItem (Barcode barcode) = NOT inactive(sku(barcode));
 
 overCurrentBalanceDefect = ABSTRACT NUMERIC[16,5] (Barcode, Stock, CustomUser);
 currentBalanceDefect (Barcode barcode, Stock st, CustomUser user) = overCurrentBalanceDefect(barcode, st, user) IF NOT blockCurrentQuantityInTerminal(mainRole(user));
 
-skipGoodsInReadBase 'Не выгружать товары при выгрузке базы целиком' = DATA BOOLEAN () PREREAD;
-imagesInReadBase 'Выгружать изображения товаров при выгрузке базы целиком' = DATA BOOLEAN ();
-baseZipDirectory 'Папка для файлов base.zip' = DATA STRING ();
-skipGtinAsBarcode 'Не дублировать товары с GTIN при выгрузке базы' = DATA BOOLEAN ();
+skipGoodsInReadBase 'Не выгружать товары при выгрузке базы целиком' = DATA BOOLEAN () PREREAD TABLE settings;
+imagesInReadBase 'Выгружать изображения товаров при выгрузке базы целиком' = DATA BOOLEAN () TABLE settings;
+baseZipDirectory 'Папка для файлов base.zip' = DATA STRING () TABLE settings;
+skipGtinAsBarcode 'Не дублировать товары с GTIN при выгрузке базы' = DATA BOOLEAN () TABLE settings;
 
 skipGoods = ABSTRACT BOOLEAN (Barcode, Stock, User);
 overGoods = ABSTRACT BOOLEAN (Barcode, Stock, User);
@@ -188,7 +190,7 @@ overMinExpiryDate = ABSTRACT DATE (Barcode, Stock);
 minExpiryDate(Barcode b, Stock s) = overMinExpiryDate(b, s);
 
 //партии    
-countDaysFilterBatches 'Количество дней для выгрузки партий' = DATA INTEGER ();
+countDaysFilterBatches 'Количество дней для выгрузки партий' = DATA INTEGER () TABLE settings;
 
 filterBatch(Batch b, Stock st) = b IS Batch AND st IS Stock AND 
     (sendAllItems() OR currentPriceInTerminal(skuLedger(b, st), st)) AND 
@@ -206,7 +208,7 @@ idSupplier = ABSTRACT STRING[100] (STRING, Sku, Stock);
 extraField = ABSTRACT STRING (STRING, Sku, Stock);
 
 //Ассортимент
-dataPriceListTypeTerminal = DATA LedgerPriceListType();
+dataPriceListTypeTerminal = DATA LedgerPriceListType() TABLE settings;
 defaultPriceListTypeTerminal = ABSTRACT LedgerPriceListType();
 priceListTypeTerminal = OVERRIDE dataPriceListTypeTerminal(), defaultPriceListTypeTerminal() MATERIALIZED PREREAD;
 namePriceListTypeTerminal 'Вид цен (фильтр ассортимента поставщика)' = name(priceListTypeTerminal());
@@ -231,7 +233,7 @@ skipAssortment = ABSTRACT BOOLEAN (Sku, Stock, Stock, STRING[1]);
 filterAssortment (Sku sku, Stock stock, Stock le, STRING[1] idApplication) = price(sku, stock, le) AND NOT skipAssortment(sku, stock, le, idApplication);
 
 //файл лицензий
-licFile 'lic' = DATA FILE ();
+licFile 'lic' = DATA FILE () TABLE settings;
 loadLicFile 'Загрузить lic ' ()  { INPUT =licFile() CHANGE; }
 
 // действия
@@ -286,11 +288,11 @@ DESIGN options {
     }
 }
 
-templatePriceHtml = DATA FILE ();
+templatePriceHtml = DATA FILE () TABLE settings;
 loadTemplatePriceHtml 'Загрузить шаблон (цена товара)'()  { INPUT = templatePriceHtml() CHANGE; }
 deleteTemplatePriceHtml 'Удалить шаблон (цена товара)'()  { templatePriceHtml() <- NULL; } CONFIRM;
 
-templateNotFoundPriceHtml = DATA FILE ();
+templateNotFoundPriceHtml = DATA FILE () TABLE settings;
 loadTemplateNotFoundPriceHtml 'Загрузить шаблон (товар не найден)'()  { INPUT = templateNotFoundPriceHtml() CHANGE; }
 deleteTemplateNotFoundPriceHtml 'Удалить шаблон (товар не найден)'()  { templateNotFoundPriceHtml() <- NULL; } CONFIRM;
 

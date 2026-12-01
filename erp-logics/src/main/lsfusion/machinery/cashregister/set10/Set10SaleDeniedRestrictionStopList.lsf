@@ -19,7 +19,7 @@ saleDeniedRestriction(StopListDetail d, Stock st) = saleDeniedRestriction(d,sku(
 saleDeniedRestriction = GROUP MAX SaleDeniedRestriction d BY stopListDetail(d);
 prevSaleDeniedRestriction(StopListDetail d) = PREV(saleDeniedRestriction(d));
 
-skipCreateStopList = DATA BOOLEAN ();
+skipCreateStopList = DATA BOOLEAN () TABLE settings;
 
 WHEN SET(needCreate(StopListDetail d, Stock st)) AND NOT saleDeniedRestriction(d, st) AND NOT skipCreateStopList() DO {
     NEW detail = SaleDeniedRestriction{
@@ -30,7 +30,7 @@ WHEN SET(needCreate(StopListDetail d, Stock st)) AND NOT saleDeniedRestriction(d
     }
 }
 
-skipCheckSku = DATA BOOLEAN () PREREAD;
+skipCheckSku = DATA BOOLEAN () PREREAD TABLE settings;
 
 skipDelete(StopListDetail d) += TRUE IF saleDeniedRestriction(d);
 

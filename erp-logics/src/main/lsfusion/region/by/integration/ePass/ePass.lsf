@@ -4,9 +4,11 @@ REQUIRE Barcode, EDIGTIN;
     
 NAMESPACE ePass;
 
+TABLE settings() NODEFAULT;
+
 //-- Интеграция с SOAP-сервисами ИС "Банк данных электронных паспортов товаров" (ePass)
 
-skipCheckEPass 'Не проверять повторно, если уже проверен' = DATA BOOLEAN ();
+skipCheckEPass 'Не проверять повторно, если уже проверен' = DATA BOOLEAN () TABLE settings;
 
 TABLE ePass(Item);
 
@@ -86,10 +88,10 @@ DESIGN ePass {
 }
 
 //-------------------------- Подключение --------------------------//
-username 'Логин ePass' = DATA STRING[255]();
-password 'Пароль ePass' = DATA STRING[255]() ECHO;
-url 'Путь ePass' = DATA STRING[255](); //v1: http://www.epass.by/BEPTGlobalService v2: https://test.epass.by/ws-openapi
-useV2 'Использовать API 2.0' = DATA BOOLEAN ();
+username 'Логин ePass' = DATA STRING[255]() TABLE settings;
+password 'Пароль ePass' = DATA STRING[255]() ECHO TABLE settings;
+url 'Путь ePass' = DATA STRING[255]() TABLE settings; //v1: http://www.epass.by/BEPTGlobalService v2: https://test.epass.by/ws-openapi
+useV2 'Использовать API 2.0' = DATA BOOLEAN () TABLE settings;
 
 EXTEND FORM integrationData
     PROPERTIES  urlEPass = url()
@@ -306,9 +308,9 @@ EXTEND FORM integrationData
         FILTER 'Отм' checkBarcode(intB) 'F9' DEFAULT 
 ;
 
-checkBarcode8 'Проверять 8-значный шк/gtin' = DATA BOOLEAN ();
+checkBarcode8 'Проверять 8-значный шк/gtin' = DATA BOOLEAN () TABLE settings;
 
-migrateCheckBarcode = DATA BOOLEAN ();
+migrateCheckBarcode = DATA BOOLEAN () TABLE settings;
 onStarted()+{
     IF NOT migrateCheckBarcode() THEN NEWSESSION {
         checkBarcode(INTEGER i)<- TRUE WHERE i==13 OR (i==8 AND checkBarcode8());
@@ -403,7 +405,7 @@ logout_v2() {
     }
 }
 
-countSelectAskData 'Количество отмеченых товаров, после которых спрашивать' = DATA INTEGER ();
+countSelectAskData 'Количество отмеченых товаров, после которых спрашивать' = DATA INTEGER () TABLE settings;
 countSelectAsk'Количество отмеченых товаров, после которых задавать вопрос' () = OVERRIDE countSelectAskData(), 100;
 EXTEND FORM integrationData
     PROPERTIES () countSelectAsk

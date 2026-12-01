@@ -2,6 +2,8 @@ MODULE EDI;
 
 REQUIRE EDIGLN, EDIGTIN, Item, Warehouse, LogTools, EDIGLNWarehouse;
 
+TABLE settings() NODEFAULT;
+
 @defineLogRotate(edi, 5, weekly);
 downloadEdi 'edi' () { downloadFiles('logs/edi.log'); }
 
@@ -23,8 +25,8 @@ DESIGN options {
     }
 }
 
-logStackForException 'Логировать Java Stack Trace' = DATA BOOLEAN ();
-repeatUnprocessedMinutes 'Интервал повторной обработки сообщений, мин (пусто - 15)' = DATA INTEGER () PREREAD;
+logStackForException 'Логировать Java Stack Trace' = DATA BOOLEAN () TABLE settings;
+repeatUnprocessedMinutes 'Интервал повторной обработки сообщений, мин (пусто - 15)' = DATA INTEGER () PREREAD TABLE settings;
 EXTEND FORM integrationData 
     PROPERTIES() logStackForException, repeatUnprocessedMinutes;
 
@@ -269,7 +271,7 @@ receivedPath 'Файл в архиве' (EDIFile f) = receivedDir(f) + '/' + (OV
 extractedFileName = DATA STRING (EDIFile);
 path(EDIFile f) += receivedDir(f) + '/' + (OVERRIDE extractedFileName(f), receivedFileName(f), id(f));
 
-countDaysClearEDIFile 'За сколько дней хранить журнал сообщений EDI' = DATA INTEGER ();
+countDaysClearEDIFile 'За сколько дней хранить журнал сообщений EDI' = DATA INTEGER () TABLE settings;
 EXTEND FORM options PROPERTIES countDaysClearEDIFile();
 DESIGN options { log { MOVE PROPERTY(countDaysClearEDIFile()); } }
 

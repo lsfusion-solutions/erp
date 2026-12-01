@@ -4,13 +4,15 @@ REQUIRE PricingPurchase, PriceList, PricingPriceList, PriceListDashboard, PriceL
 
 NAMESPACE RetailPriceLimitFixed;
 
+TABLE settings() NODEFAULT;
+
 TABLE retailPrice(Sku,Stock);
 maxLimitRetailPrice 'Максимальная розничная цена' = DATA NUMERIC[16,4] (Sku, Stock) TABLE retailPrice;
-dateTimeLimitRetailPrice 'Дата/время контроля' = DATA DATETIME () PREREAD;
+dateTimeLimitRetailPrice 'Дата/время контроля' = DATA DATETIME () PREREAD TABLE settings;
 
-dataStepPercLimitRetailPrice '% Доступного отклонения' = DATA NUMERIC[8,3] () PREREAD;
+dataStepPercLimitRetailPrice '% Доступного отклонения' = DATA NUMERIC[8,3] () PREREAD TABLE settings;
 stepPercLimitRetailPrice '% Доступного отклонения' = OVERRIDE dataStepPercLimitRetailPrice(), 0.0;
-checkRetailPrice 'Контроль розничных цен' = DATA BOOLEAN () PREREAD;
+checkRetailPrice 'Контроль розничных цен' = DATA BOOLEAN () PREREAD TABLE settings;
 
 //-- Процент за месяц будем задавать на первое число месяца. Для удобства расчета
 dataStepPercLimitRetailPrice '% Доступного отклонения' = DATA NUMERIC[8,3] (DATE) PREREAD;
@@ -18,8 +20,8 @@ stepPercLimitRetailPrice '% Доступного отклонения' (DATE dt)
 stepPercLimitRetailPriceCurrent '% Доступного отклонения (текущий)' () = stepPercLimitRetailPrice(firstDayOfMonth(currentDate()));
 
 //--С 1 января 2022 г. каждое последующее изменение цены может осуществляться с учетом ее допустимого повышения за предыдущий период календарного года. 
-dateFromPerc 'Дата отсчета' = DATA DATE() PREREAD; //C 1 января 2022 новая схема. Зафиксируем дату 31 декабря 2021 года
-usePercMonth 'Использовать накопленный процент' = DATA BOOLEAN () PREREAD;
+dateFromPerc 'Дата отсчета' = DATA DATE() PREREAD TABLE settings; //C 1 января 2022 новая схема. Зафиксируем дату 31 декабря 2021 года
+usePercMonth 'Использовать накопленный процент' = DATA BOOLEAN () PREREAD TABLE settings;
 
 TABLE retailPriceMonth(Sku,Stock,DATE);
 prevRetailPrice 'МРЦ предыдущего месяца' = DATA NUMERIC[16,4](Sku,Stock,DATE) TABLE retailPriceMonth;//На последний день предыдующего месяца
@@ -57,7 +59,7 @@ cumStepPercLimit 'Накопленный процент (текущий)'(Sku s,
 //        APPLY;
 //    }
 //}
-migrateStepPercNew= DATA BOOLEAN ();
+migrateStepPercNew= DATA BOOLEAN () TABLE settings;
 onStarted() + {
     IF NOT migrateStepPercNew() THEN NEWSESSION {
         //dateFromPerc() <- 2022_03_31; 
@@ -82,7 +84,7 @@ onStarted() + {
 }
 
 maxLimitRetailPriceCustom 'МРЦ' = DATA NUMERIC[16,4] (Sku, Stock) TABLE retailPrice; // Для разовых поднятий
-useCustomRetailPrice 'Использовать пользовательскую МРЦ' = DATA BOOLEAN () PREREAD;
+useCustomRetailPrice 'Использовать пользовательскую МРЦ' = DATA BOOLEAN () PREREAD TABLE settings;
 
 // свойство вместо Perc для уменьшения сложности, т.к. логика процента увеличения устарела
 overMaxLimitRetailPrice 'Максимальная розничная цена'(Sku s, Stock st) = OVERRIDE maxLimitRetailPriceCustom(s,st) IF useCustomRetailPrice(), maxLimitRetailPrice(s, st);
@@ -138,9 +140,9 @@ priceANotPromotion 'Цена' (LedgerPriceListType type, Sku sku, Stock stock, D
           WHERE fromDateTime(ledger, type, stock) <= dateTime AND NOT toDateTime(ledger, type, stock) < dateTime AND NOT promotionPriceListDetailA(sku,stock,fromDateTime(ledger, type, stock)) 
           AND sku(ledger, type, stock)==sku COMPLEX CHARWIDTH 7;
 
-countDaysMovedLimitRetail 'За сколько дней проверять движение' = DATA INTEGER ();
-positiveBalanceLimitRetail 'Проверять наличие остатка' = DATA BOOLEAN ();
-useCumPerc 'Использовать накопленный процент' = DATA BOOLEAN ();
+countDaysMovedLimitRetail 'За сколько дней проверять движение' = DATA INTEGER () TABLE settings;
+positiveBalanceLimitRetail 'Проверять наличие остатка' = DATA BOOLEAN () TABLE settings;
+useCumPerc 'Использовать накопленный процент' = DATA BOOLEAN () TABLE settings;
 
 EXTEND FORM options
     PROPERTIES () countDaysMovedLimitRetail, positiveBalanceLimitRetail, useCumPerc 
@@ -319,7 +321,7 @@ addSkuListsLimit 'Отметить по спискам SKU' () {
     }
 }
 
-skipFillNewPrice 'Не заполнять "Максимальная розничная цена" при появлении впервые цены' = DATA BOOLEAN ();
+skipFillNewPrice 'Не заполнять "Максимальная розничная цена" при появлении впервые цены' = DATA BOOLEAN () TABLE settings;
 EXTEND FORM options
     PROPERTIES () skipFillNewPrice
 ;
@@ -361,7 +363,7 @@ nullifyLimitRetailPrice (DATE dt) {
 CLASS LimitRetailPriceLog 'Запись лога максимальная РЦ';
 TABLE limitRetailPriceLog(LimitRetailPriceLog);
 
-disableLimitRetailPriceLog 'Отключить запись лога максимальная РЦ' = DATA BOOLEAN ();
+disableLimitRetailPriceLog 'Отключить запись лога максимальная РЦ' = DATA BOOLEAN () TABLE settings;
 enableLimitRetailPriceLog = TRUE AND NOT disableLimitRetailPriceLog();
 
 EXTEND FORM options

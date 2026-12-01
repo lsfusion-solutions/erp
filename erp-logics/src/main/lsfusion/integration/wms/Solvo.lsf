@@ -2,6 +2,8 @@ MODULE Solvo;
 
 REQUIRE WMSIntegration, Warehouse, PurchaseShipment, SaleShipment, TripOrder, Move, WriteOff, SaleReturnShipment, WriteOffZoneBatch, PurchaseReturnShipmentZoneBatch;
 
+TABLE settings() NODEFAULT;
+
 isSolvo 'Склад c WMS Solvo' = DATA BOOLEAN (Warehouse);
 
 EXTEND FORM warehouse 
@@ -12,10 +14,10 @@ DESIGN warehouse {
     }
 }
     
-host 'Хост' = DATA ISTRING[30]();
-base 'База' = DATA ISTRING[30]();
-login 'Логин' = DATA ISTRING[30]();
-password 'Пароль' = DATA ISTRING[30]() ECHO;
+host 'Хост' = DATA ISTRING[30]() TABLE settings;
+base 'База' = DATA ISTRING[30]() TABLE settings;
+login 'Логин' = DATA ISTRING[30]() TABLE settings;
+password 'Пароль' = DATA ISTRING[30]() ECHO TABLE settings;
 
 connectionString 'строка подключения' () = 'jdbc:oracle:thin:' + login() + '/' + password() + '@//'+ host() + '/' + base();
 
@@ -47,7 +49,7 @@ format(STRING s) = escapeXMLValue(s);
 format(BOOLEAN b) = IF b THEN 't' ELSE 'f';
 format(DATETIME d) = toChar(d, 'YYYY-MM-DD HH24:MI');
 
-defaultNumeratorSyncid = DATA Numerator ();
+defaultNumeratorSyncid = DATA Numerator () TABLE settings;
 nameDefaultNumeratorSyncid 'Пакеты выгрузки в wms' = name(defaultNumeratorSyncid()) IN defaultNumerator;
 
 EXTEND FORM defaultNumerators

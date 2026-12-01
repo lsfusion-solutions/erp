@@ -47,8 +47,8 @@ currentBalanceRestriction = ABSTRACT CASE NUMERIC[16,5](Sku, Stock);
 currentBalanceRestriction(Sku s, Stock st) += WHEN passScales(s)  AND st IS Stock THEN  currentBalance(s, st) + 2;
 currentBalanceRestriction(Sku s, Stock st) += WHEN s IS Sku AND NOT passScales(s) AND st IS Stock THEN  currentBalance(s, st);
 
-useSaleDeniedRestrictions 'Использовать запрет продаж для отрицательного остатка' = DATA BOOLEAN () PREREAD;
-exportSaleAfterTransaction 'Отправлять удаленные запреты после транзакции' = DATA BOOLEAN () PREREAD;
+useSaleDeniedRestrictions 'Использовать запрет продаж для отрицательного остатка' = DATA BOOLEAN () PREREAD TABLE settings;
+exportSaleAfterTransaction 'Отправлять удаленные запреты после транзакции' = DATA BOOLEAN () PREREAD TABLE settings;
 
 // момент перехода магазина на запрет через удаление цены, до него запрет работает через SALE_DENIED
 dateTimeDeletePriceSaleDenied 'Дата перехода на запрет через удаление цены' = DATA DATETIME (Stock);
@@ -359,7 +359,7 @@ CONSTRAINT SET(dateTimeDeletePriceSaleDenied(Stock st)) AND dateTimeDeletePriceS
 in (MachineryPriceTransaction t, SaleDeniedRestriction r) = stock(t) = stock(r) AND in(t, barcode(sku(r))) AND active(r);
 saleDeniedRestrictions (MachineryPriceTransaction t) = GROUP SUM 1 IF in(t, SaleDeniedRestriction r);
 
-skipUseSaleDeniedRestrictions = DATA BOOLEAN ();
+skipUseSaleDeniedRestrictions = DATA BOOLEAN () TABLE settings;
 
 afterExportTransaction(MachineryPriceTransaction t) +{
     IF NOT skipUseSaleDeniedRestrictions() THEN {

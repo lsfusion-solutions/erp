@@ -4,21 +4,23 @@ REQUIRE SaleInternetPickingTerminalOrder, Store, ItemInternet;
 
 NAMESPACE YandexDelivery;
 
+TABLE settings() NODEFAULT;
+
 @defineLogRotate(yandexDelivery, 5, weekly);
 
 //настройки Яндекс.Доставка
-tokenYandexDelivery 'Токен Яндекс.Доставка' = DATA STRING ();
-skipClientNotify 'Не отправлять отправителю / получателю смс-нотификации, когда к нему направится курьер' = DATA BOOLEAN ();
-skipDoorToDoor 'Отказ от доставки до двери (курьер доставит заказ только на улицу, до подъезда)' = DATA BOOLEAN ();
-optionalReturnDelivery 'Не требуется возврат товаров в случае отмены заказа' = DATA BOOLEAN ();
-bufferWeightDiff 'Буфер веса для выбора тарифа (в кг)' = DATA NUMERIC[5,3] ();
-skipEmergencyNotify 'Не отправлять нотификации emergency контакту' = DATA BOOLEAN ();
-skipConfirmationClient 'Не требовать подтверждения клиента' = DATA BOOLEAN ();
-commentTextDelivery 'Текст комментария для курьера' = DATA STRING ();
-defaultTaxiClass 'Тариф по умолчанию' = DATA STRING[20] ();
-weightChangeTaxiClass 'Пограничный вес' = DATA INTEGER ();
-enableLogYandexDelivery 'Логировать все запросы ЯндексДоставки' = DATA BOOLEAN ();
-sendSflatDetail 'Отправлять квартиру в sflat' = DATA BOOLEAN ();
+tokenYandexDelivery 'Токен Яндекс.Доставка' = DATA STRING () TABLE settings;
+skipClientNotify 'Не отправлять отправителю / получателю смс-нотификации, когда к нему направится курьер' = DATA BOOLEAN () TABLE settings;
+skipDoorToDoor 'Отказ от доставки до двери (курьер доставит заказ только на улицу, до подъезда)' = DATA BOOLEAN () TABLE settings;
+optionalReturnDelivery 'Не требуется возврат товаров в случае отмены заказа' = DATA BOOLEAN () TABLE settings;
+bufferWeightDiff 'Буфер веса для выбора тарифа (в кг)' = DATA NUMERIC[5,3] () TABLE settings;
+skipEmergencyNotify 'Не отправлять нотификации emergency контакту' = DATA BOOLEAN () TABLE settings;
+skipConfirmationClient 'Не требовать подтверждения клиента' = DATA BOOLEAN () TABLE settings;
+commentTextDelivery 'Текст комментария для курьера' = DATA STRING () TABLE settings;
+defaultTaxiClass 'Тариф по умолчанию' = DATA STRING[20] () TABLE settings;
+weightChangeTaxiClass 'Пограничный вес' = DATA INTEGER () TABLE settings;
+enableLogYandexDelivery 'Логировать все запросы ЯндексДоставки' = DATA BOOLEAN () TABLE settings;
+sendSflatDetail 'Отправлять квартиру в sflat' = DATA BOOLEAN () TABLE settings;
 
 logToFileYD(STRING s, STRING t){
     IF enableLogYandexDelivery() THEN logToFile(s, t);
@@ -115,7 +117,7 @@ nameStatusName (DeliveryRequest r) = name[StaticObject](status(r));
 statusDelivery (STRING id) = GROUP MAX StatusDeliveryRequest s
     IF name[StaticObject](s) == id;
 
-usePerformerLookupRecalculate 'Пересчитывть вес когда заявка в обработке' = DATA BOOLEAN ();
+usePerformerLookupRecalculate 'Пересчитывть вес когда заявка в обработке' = DATA BOOLEAN () TABLE settings;
 
 allowRecalculate(DeliveryRequest r) = status(r) = StatusDeliveryRequest.new OR
     status(r) = StatusDeliveryRequest.ready_for_approval OR
@@ -850,7 +852,7 @@ needConfirmation (DeliveryRequest r) = IF status(r) = StatusDeliveryRequest.pick
 
 
 //пересчет заявки
-allowRecalculateWeight 'Пересчитывать вес' = DATA BOOLEAN () PREREAD;
+allowRecalculateWeight 'Пересчитывать вес' = DATA BOOLEAN () PREREAD TABLE settings;
 
 WHEN CHANGED(sumGrossWeight(internetOrder(DeliveryRequest r))) AND (
     (sumGrossWeight(internetOrder(r)) < 20 AND sumGrossWeight(r) > 20) OR
@@ -1076,7 +1078,7 @@ NAVIGATOR {
         NEW slotDelivery;
     }
 }
-countThreadYandexDelivery 'Кол-во потоков при обработке ЯндексДоставка' = DATA INTEGER () PREREAD;
+countThreadYandexDelivery 'Кол-во потоков при обработке ЯндексДоставка' = DATA INTEGER () PREREAD TABLE settings;
 
 EXTEND FORM integrationData
     PROPERTIES()  allowRecalculateWeight, countThreadYandexDelivery,
