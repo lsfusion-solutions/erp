@@ -791,8 +791,6 @@ private void exportItemsGTIN(Connection conn, TransactionCashRegisterInfo transa
                                 ps.setInt(7, 0);
                                 ps.addBatch();
                             }
-                            ps.executeBatch();
-                            conn.commit();
                         }
                     }
                 }
