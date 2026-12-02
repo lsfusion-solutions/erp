@@ -2,10 +2,10 @@ package lsfusion.erp.daemon;
 
 import jssc.SerialPort;
 import jssc.SerialPortException;
+import lsfusion.base.com.SerialPortHandler;
+import lsfusion.base.com.SerialPortHandler2;
 import lsfusion.interop.action.ClientActionDispatcher;
 import lsfusion.interop.action.ExecuteClientAction;
-import lsfusion.server.physics.dev.integration.external.to.equ.com.SerialPortHandler;
-import lsfusion.server.physics.dev.integration.external.to.equ.com.SerialPortHandler2;
 
 import java.io.Serializable;
 
