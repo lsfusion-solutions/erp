@@ -114,7 +114,24 @@ DESIGN options {
     }
 }
 
+beforeOverFill ABSTRACT LIST (UserOrder);
 overFill ABSTRACT LIST (PurchaseDemandLog, Sku, UserOrder);
+overFillCached ABSTRACT LIST (PurchaseDemandLog, Sku, UserOrder);
+afterOverFill ABSTRACT LIST (UserOrder);
+
+averageSoldLogCache = DATA LOCAL NUMERIC[14,3] (Sku);
+purchaseReserveLogCache = DATA LOCAL NUMERIC[16,5] (Sku);
+insuranceReserveLogCache = DATA LOCAL NUMERIC[16,5] (Sku);
+currentBalanceLogCache = DATA LOCAL NUMERIC[16,5] (Sku);
+currentReservePurchaseLogCache = DATA LOCAL NUMERIC[16,5] (Sku);
+
+resetRecommendedLocal () + {
+    averageSoldLogCache(Sku s) <- NULL;
+    purchaseReserveLogCache(Sku s) <- NULL;
+    insuranceReserveLogCache(Sku s) <- NULL;
+    currentBalanceLogCache(Sku s) <- NULL;
+    currentReservePurchaseLogCache(Sku s) <- NULL;
+}
 
 overFill(PurchaseDemandLog l, Sku sku, UserOrder userOrder) + {
     dateTime(l) <- currentDateTime();
@@ -123,19 +140,44 @@ overFill(PurchaseDemandLog l, Sku sku, UserOrder userOrder) + {
     customerStock(l) <- customerStock(userOrder);
     sku(l) <- sku;
     quantitySold(l) <- quantitySold(sku,userOrder);
-    averageSold(l) <- averageSold(sku(l), customerStock(userOrder));
+    averageSold(l) <- averageSold(sku, customerStock(userOrder));
     purchaseReserve(l) <- purchaseReserve(sku,customerStock(userOrder),userOrder);
     insuranceReserve(l) <- insuranceReserve(sku,userOrder);
-    recommendedQuantity(l) <- recommendedQuantity(sku,userOrder);
+    recommendedQuantity(l) <- IF useRecommendedQuantityLocal() THEN recommendedQuantityLocal(sku) ELSE recommendedQuantity(sku,userOrder);
     currentBalance(l) <- prevCurrentBalance(sku,customerStock(userOrder));
     currentReservePurchase(l) <- prevCurrentReservePurchase(sku,customerStock(userOrder));
     currentReserveSale(l) <- prevCurrentReserveSale(sku,customerStock(userOrder));    
 }
 
+overFillCached(PurchaseDemandLog l, Sku sku, UserOrder userOrder) + {
+    dateTime(l) <- currentDateTime();
+    userOrder(l) <- userOrder;
+    supplier(l) <- supplier(userOrder);
+    customerStock(l) <- customerStock(userOrder);
+    sku(l) <- sku;
+    quantitySold(l) <- quantitySold(sku, userOrder);
+    averageSold(l) <- averageSoldLogCache(sku);
+    purchaseReserve(l) <- purchaseReserveLogCache(sku);
+    insuranceReserve(l) <- insuranceReserveLogCache(sku);
+    recommendedQuantity(l) <- recommendedQuantityLocal(sku);
+    currentBalance(l) <- currentBalanceLogCache(sku);
+    currentReservePurchase(l) <- currentReservePurchaseLogCache(sku);
+    currentReserveSale(l) <- prevCurrentReserveSale(sku, customerStock(userOrder));
+}
+
+// Ветвление вынесено наружу FOR INLINE: вложенный IF-блок переводит цикл в построчный режим.
 overFillRecommended (UserOrder userOrder) + {
     IF enablePurchaseDemandLog() AND (GROUP SUM 1 IF in(Sku sku)) <= limitPurchaseDemandLog() THEN {
-        FOR in(Sku sku) INLINE NEW l = PurchaseDemandLog DO {
-            overFill(l, sku, userOrder);            
+        beforeOverFill(userOrder);
+        IF useRecommendedQuantityCache() THEN {
+            FOR in(Sku sku) INLINE NEW l = PurchaseDemandLog DO {
+                overFillCached(l, sku, userOrder);
+            }
+        } ELSE {
+            FOR in(Sku sku) INLINE NEW l = PurchaseDemandLog DO {
+                overFill(l, sku, userOrder);
+            }
         }
+        afterOverFill(userOrder);
     }
 }

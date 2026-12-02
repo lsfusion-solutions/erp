@@ -72,24 +72,36 @@ ceilRecommendedQuantity(Sku sku, NUMERIC[16,5] r) = IF (MIN MOQ(sku), amountPack
 useCustomRecommended = ABSTRACT BOOLEAN (UserOrder);
 fillRecommendedQuantityStockCustom  ABSTRACT (UserOrder);
 in = DATA LOCAL BOOLEAN (Sku);
+recommendedQuantityLocal = DATA LOCAL NUMERIC[16,5] (Sku);
+useRecommendedQuantityLocal = DATA LOCAL BOOLEAN ();
+useRecommendedQuantityCache = DATA LOCAL BOOLEAN ();
+resetRecommendedLocal ABSTRACT LIST ();
+resetRecommendedLocal () + {
+    useRecommendedQuantityLocal() <- NULL;
+    useRecommendedQuantityCache() <- NULL;
+    recommendedQuantityLocal(Sku sku) <- NULL;
+}
 overFillRecommended ABSTRACT LIST (UserOrder);
 
 orderNameSku = ABSTRACT BOOLEAN (UserOrder);
 
 fillRecommendedBase (UserOrder userOrder) {
+        resetRecommendedLocal();
         in(Sku sku) <- prevPriceA(
                                   (OVERRIDE ledgerPriceListType(priceListType(userOrder, sku)), defaultDemandOrderLedgerPriceListType()),
                                   sku, customerStock(userOrder), supplier(userOrder), dateTime(userOrder))
                               AND NOT limitRecommendedQuantity(sku, userOrder); 
+        recommendedQuantityLocal(Sku sku) <- recommendedQuantity(sku, userOrder) WHERE in(sku);
+        useRecommendedQuantityLocal() <- TRUE;
         IF orderNameSku(userOrder) THEN {
-            FOR in(Sku sku) AND NUMERIC[16,5] r == recommendedQuantity (sku, userOrder) ORDER name(sku), sku INLINE NEW d = UserOrderDetail DO {
+            FOR in(Sku sku) AND NUMERIC[16,5] r == recommendedQuantityLocal(sku) ORDER name(sku), sku INLINE NEW d = UserOrderDetail DO {
                 userOrder(d) <- userOrder;
                 sku(d) <- sku;
                 quantity (d) <- IF skipCeil(sku, userOrder) THEN r ELSE ceilRecommendedQuantity(sku, r);
                 overRecommendedQuantity(d, sku);
             }            
         } ELSE {
-            FOR in(Sku sku) AND NUMERIC[16,5] r == recommendedQuantity (sku, userOrder) INLINE NEW d = UserOrderDetail DO {
+            FOR in(Sku sku) AND NUMERIC[16,5] r == recommendedQuantityLocal(sku) INLINE NEW d = UserOrderDetail DO {
                 userOrder(d) <- userOrder;
                 sku(d) <- sku;
                 quantity (d) <- IF skipCeil(sku, userOrder) THEN r ELSE ceilRecommendedQuantity(sku, r);
@@ -97,6 +109,7 @@ fillRecommendedBase (UserOrder userOrder) {
             }
         }
         overFillRecommended(userOrder);
+        resetRecommendedLocal();
 }        
 
 fillRecommendedQuantityStock 'Заполнить рекомендуемым'(UserOrder userOrder)  { 
