@@ -38,6 +38,7 @@ eval 'Код' = DATA TEXT(Bar);
 type (Bar p) += TileType.bar IF p IS Bar;
 
 name (Bar p) += name(p);
+note (Bar p) += note(p);
 updateInterval (Bar p) += updateInterval(p);
 
 horizontal 'Горизонтальная' = DATA BOOLEAN (Bar);
@@ -100,9 +101,11 @@ nameBarNorm 'Нормирование' (Bar b) = name(barNorm(b));
 barCornerRadius 'Радиус закруглений' = DATA INTEGER (Bar);
 
 extraLayout (Bar b) = JSON FROM
-    barmode = value(barMode(b)),
+    barmode = (OVERRIDE value(barMode(b)), 'group'),
     barnorm = value(barNorm(b)),
-    barcornerradius = barCornerRadius(b);
+    barcornerradius = barCornerRadius(b),
+    xaxis = axisAutomargin(b),
+    yaxis = axisAutomargin(b);
 
 plotly (Bar p) = JSON FROM data = data(p), layout = concat(layout(p), extraLayout(p));
 value (Bar p) = JSON FROM plotly = plotly(p);
@@ -198,13 +201,19 @@ EXTEND FORM tiles
 
 // Дополнительные свойства подложки
 EXTEND FORM bar
-    PROPERTIES (bar) nameBarMode, nameBarNorm, barCornerRadius, horizontal;
+    PROPERTIES (bar) nameBarMode, nameBarNorm, barCornerRadius, horizontal, layoutShowNote;
 DESIGN bar {
     layoutMain {
         MOVE PROPERTY(nameBarMode(bar));
         MOVE PROPERTY(nameBarNorm(bar));
         MOVE PROPERTY(barCornerRadius(bar));
         MOVE PROPERTY(horizontal(bar));
+    }
+}
+
+DESIGN bar {
+    notePane {
+        MOVE PROPERTY(layoutShowNote(bar)) BEFORE PROPERTY(note(bar));
     }
 }
 
@@ -244,6 +253,7 @@ copy 'Копировать' (Bar old) {
         layoutLegendOrientation(p) <- layoutLegendOrientation(old);
         layoutLegendTitleText(p) <- layoutLegendTitleText(old);
         layoutLegendTitleSide(p) <- layoutLegendTitleSide(old);
+        layoutShowNote(p) <- layoutShowNote(old);
         eval(p) <- eval(old);
         FOR bar(BarTrace oldBarTrace)==old INLINE DO NEW barTrace=BarTrace {
             bar(barTrace) <- p;     

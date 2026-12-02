@@ -60,6 +60,9 @@ value 'Значение' (ChartPosition p) =
         WHEN p = ChartPosition.right THEN 'right';
 
 
+// Примечание плитки
+note 'Примечание' = ABSTRACT TEXT (PlotlyLayout);
+
 // Специфические свойства layout
 // layout -> title
 layoutTitleText 'Заголовок' = DATA STRING[50] (PlotlyLayout);
@@ -93,12 +96,37 @@ layoutMargin (PlotlyLayout c) = JSON FROM b = layoutMarginBottom(c), l = layoutM
 layoutHideLegend 'Скрыть легенду' = DATA BOOLEAN (PlotlyLayout);
 layoutShowLegend (PlotlyLayout c) = IF layoutHideLegend(c) THEN TFALSE ELSE TTRUE;
 
+layoutShowNote 'Отображать на плитке' = DATA BOOLEAN (PlotlyLayout);
+hasNote (PlotlyLayout c) = note(c) AND layoutShowNote(c);
+
+annotation (PlotlyLayout c, INTEGER i) = JSON FROM
+    text = STRING[1000](note(c)) IF i = 1 AND hasNote(c),
+        
+    // координаты относительно области диаграммы    
+    xref = 'paper' IF i = 1 AND hasNote(c), 
+    yref = 'paper' IF i = 1 AND hasNote(c),         
+    x = 0.0 IF i = 1 AND hasNote(c),
+    y = 0.0 IF i = 1 AND hasNote(c),
+        
+    // левый нижний угол    
+    xanchor = 'left' IF i = 1 AND hasNote(c),
+    yanchor = 'bottom' IF i = 1 AND hasNote(c),
+        
+    showarrow = TFALSE IF i = 1 AND hasNote(c),
+    bgcolor = 'rgba(255,255,255,0.85)' IF i = 1 AND hasNote(c),
+    borderpad = 2 IF i = 1 AND hasNote(c);
+
+annotations (PlotlyLayout c) = JSON FROM value = annotation(c, INTEGER i);
+
+axisAutomargin (PlotlyLayout c) = JSON FROM automargin = TRUE IF c IS PlotlyLayout;
+
 layout (PlotlyLayout c) = JSON FROM
     autosize = c IS PlotlyLayout,
     title = layoutTitle(c),
     showlegend = layoutShowLegend(c),
     margin = layoutMargin(c),
-    legend(c);
+    legend(c),
+    annotations = annotations(c);
 
 // Метакоды для размещения на форме
 META layoutToForm(form, obj, pane)

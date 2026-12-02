@@ -20,11 +20,11 @@ eval 'Код' = DATA TEXT(Indicator);
 type (Indicator p) += TileType.indicator IF p IS Indicator;
 
 name (Indicator p) += name(p);
+note (Indicator p) += note(p);
 updateInterval (Indicator p) += updateInterval(p);
 
 // data -> gauge -> bar
 gaugeBarColor 'Цвет шкалы' = DATA COLOR (Indicator);
-bar (Indicator p) = JSON FROM color = rgbString(gaugeBarColor(p));
 
 // data -> gauge -> axis
 minValue 'min' = DATA NUMERIC(Indicator);
@@ -54,14 +54,6 @@ gaugeBorderWidth 'Толщина границ' = DATA INTEGER (Indicator);
 gaugeShapeBullet 'Плоская' = DATA BOOLEAN (Indicator);
 gaugeShape (Indicator i) = 'bullet' IF gaugeShapeBullet(i);
 
-gauge (Indicator p) = JSON FROM
-    bar = bar(p),
-    bgcolor = rgbString(gaugeBackgroundColor(p)),
-    bordercolor = rgbString(gaugeBorderColor(p)),
-    borderwidth = gaugeBorderWidth(p),
-    shape = gaugeShape(p),
-    axis = gaugeAxis(p);
-
 // data -> delta
 deltaReference 'Целевое значение' = DATA NUMERIC (Indicator);
 deltaPosition 'Позиция отклонения' = DATA ChartPosition (Indicator);
@@ -70,13 +62,59 @@ nameDeltaPosition 'Позиция' (Indicator i) = name(deltaPosition(i));
 deltaPrefix 'Префикс' = DATA STRING (Indicator);
 deltaSuffix 'Суффикс' = DATA STRING (Indicator);
 deltaValueFormat 'Формат значения' = DATA STRING (Indicator); //d3-format
+deltaRelative 'Отклонение в процентах' = DATA BOOLEAN (Indicator);
+deltaPercent (Indicator p) = deltaRelative(p) AND deltaReference(p) != 0;
 
 delta (Indicator p) = JSON FROM
     reference = deltaReference(p),
     position = value(deltaPosition(p)),
     prefix = deltaPrefix(p),
     suffix = deltaSuffix(p),
-    valueformat = deltaValueFormat(p);
+    valueformat = deltaValueFormat(p) IF NOT deltaPercent(p) OR Utils.regexPatternMatch(deltaValueFormat(p), '%'),
+    relative = deltaPercent(p) IF deltaPercent(p);
+
+value 'Значение' = DATA NUMERIC (Indicator);
+
+gaugeStepColorBelow 'Цвет шкалы ниже целевого' = DATA COLOR (Indicator);
+gaugeStepColorAbove 'Цвет шкалы выше целевого' = DATA COLOR (Indicator);
+gaugeBackgroundStepColorBelow 'Цвет фона ниже целевого' = DATA COLOR (Indicator);
+gaugeBackgroundStepColorAbove 'Цвет фона выше целевого' = DATA COLOR (Indicator);
+
+// полоса
+bar (Indicator p) = JSON FROM color = rgbString(CASE
+    WHEN gaugeStepColorBelow(p) AND value(p) < deltaReference(p) THEN gaugeStepColorBelow(p)
+    WHEN gaugeStepColorAbove(p) AND value(p) >= deltaReference(p) THEN gaugeStepColorAbove(p)
+    ELSE gaugeBarColor(p));
+
+// фон ниже целевого значения
+gaugeBackgroundStepVisibleBelow (Indicator p) = gaugeBackgroundStepColorBelow(p) AND deltaReference(p) >= gaugeAxisRangeMin(p);
+gaugeBackgroundStepBelow (Indicator p) = JSON FROM
+    color = rgbString(gaugeBackgroundStepColorBelow(p)) IF gaugeBackgroundStepVisibleBelow(p),
+    range = pair(gaugeAxisRangeMin(p), deltaReference(p)) IF gaugeBackgroundStepVisibleBelow(p);
+
+// фон выше целевого значения
+gaugeBackgroundStepVisibleAbove (Indicator p) = gaugeBackgroundStepColorAbove(p) AND maxValue(p) >= deltaReference(p);
+gaugeBackgroundStepAbove (Indicator p) = JSON FROM
+    color = rgbString(gaugeBackgroundStepColorAbove(p)) IF gaugeBackgroundStepVisibleAbove(p),
+    range = pair(deltaReference(p), maxValue(p)) IF gaugeBackgroundStepVisibleAbove(p);
+
+// одним массивом
+gaugeBackgroundSteps (Indicator p) = pair(gaugeBackgroundStepBelow(p), gaugeBackgroundStepAbove(p));
+
+gaugeThreshold (Indicator p) = JSON FROM
+    value = deltaReference(p) IF deltaReference(p),
+    line = (JSON FROM color = 'rgb(255,0,0)', width = 4) IF deltaReference(p);
+
+gauge (Indicator p) = JSON FROM
+    bar = bar(p),
+    bgcolor = rgbString(gaugeBackgroundColor(p)),
+    bordercolor = rgbString(gaugeBorderColor(p)),
+    borderwidth = gaugeBorderWidth(p),
+    shape = gaugeShape(p),
+    axis = gaugeAxis(p),
+    steps = gaugeBackgroundSteps(p),
+    threshold = gaugeThreshold(p);
+
 // data -> number
 numberSuffix 'Суффикс' = DATA STRING (Indicator);
 numberPrefix 'Префикс' = DATA STRING (Indicator);
@@ -86,9 +124,6 @@ number (Indicator i) = JSON FROM
     prefix = numberPrefix(i),
     suffix = numberSuffix(i),
     valueformat = numberValueFormat(i);
-
-// data
-value 'Значение' = DATA NUMERIC (Indicator);
 
 
 modeNumber 'Значение' = DATA BOOLEAN (Indicator);
@@ -195,8 +230,10 @@ EXTEND FORM indicator
         gaugeBarColor, gaugeBackgroundColor, gaugeBorderColor, gaugeBorderWidth, gaugeShapeBullet, gaugeAxisTickformat, 
         gaugeAxisTickprefix, gaugeAxisTicksuffix,     
         numberValueFormat, numberSuffix, numberPrefix,
-        nameDeltaPosition, deltaPrefix, deltaSuffix, deltaValueFormat,
-        modeNumber, modeDelta, modeGauge
+        nameDeltaPosition, deltaPrefix, deltaSuffix, deltaValueFormat, deltaRelative,
+        gaugeStepColorBelow, gaugeStepColorAbove,
+        gaugeBackgroundStepColorBelow, gaugeBackgroundStepColorAbove,
+        modeNumber, modeDelta, modeGauge, layoutShowNote
 ;
 
 DESIGN indicator {
@@ -219,6 +256,7 @@ DESIGN indicator {
             MOVE PROPERTY(deltaPrefix(indicator));
             MOVE PROPERTY(deltaSuffix(indicator));
             MOVE PROPERTY(deltaValueFormat(indicator));
+            MOVE PROPERTY(deltaRelative(indicator));
         }
         NEW modePane {
             caption = 'Режим';
@@ -235,14 +273,36 @@ DESIGN indicator {
             align = STRETCH;
             lines = 1;
             MOVE PROPERTY(gaugeShapeBullet(indicator));
-            MOVE PROPERTY(gaugeBarColor(indicator));
-            MOVE PROPERTY(gaugeBackgroundColor(indicator));
+            NEW barColorPane {
+                caption = 'Полоса';
+                MOVE PROPERTY(gaugeBarColor(indicator));
+                MOVE PROPERTY(gaugeStepColorBelow(indicator));
+                MOVE PROPERTY(gaugeStepColorAbove(indicator));
+            }
+            NEW backgroundColorPane {
+                caption = 'Фон';
+                MOVE PROPERTY(gaugeBackgroundColor(indicator));
+                MOVE PROPERTY(gaugeBackgroundStepColorBelow(indicator));
+                MOVE PROPERTY(gaugeBackgroundStepColorAbove(indicator));
+            }
             MOVE PROPERTY(gaugeBorderColor(indicator));
             MOVE PROPERTY(gaugeBorderWidth(indicator));
             MOVE PROPERTY(gaugeAxisTickformat(indicator));
             MOVE PROPERTY(gaugeAxisTickprefix(indicator));
             MOVE PROPERTY(gaugeAxisTicksuffix(indicator));
         }
+    }
+}
+
+DESIGN indicator {
+    optionsPane {
+        REMOVE layoutLegendPane;
+    }
+}
+
+DESIGN indicator {
+    notePane {
+        MOVE PROPERTY(layoutShowNote(indicator)) BEFORE PROPERTY(note(indicator));
     }
 }
 
@@ -286,11 +346,16 @@ copy 'Копировать' (Indicator old) {
         deltaPrefix(p) <- deltaPrefix(old);
         deltaSuffix(p) <- deltaSuffix(old);
         deltaValueFormat(p) <- deltaValueFormat(old);
+        deltaRelative(p) <- deltaRelative(old);
         modeNumber(p) <- modeNumber(old);
         modeDelta(p) <- modeDelta(old);
         modeGauge(p) <- modeGauge(old);
         gaugeShapeBullet(p) <- gaugeShapeBullet(old);
         gaugeBarColor(p) <- gaugeBarColor(old);
+        gaugeStepColorBelow(p) <- gaugeStepColorBelow(old);
+        gaugeStepColorAbove(p) <- gaugeStepColorAbove(old);
+        gaugeBackgroundStepColorBelow(p) <- gaugeBackgroundStepColorBelow(old);
+        gaugeBackgroundStepColorAbove(p) <- gaugeBackgroundStepColorAbove(old);
         gaugeBorderColor(p) <- gaugeBorderColor(old);
         gaugeBorderWidth(p) <- gaugeBorderWidth(old);
         gaugeBorderWidth(p) <- gaugeBorderWidth(old);
@@ -305,6 +370,7 @@ copy 'Копировать' (Indicator old) {
         layoutLegendOrientation(p) <- layoutLegendOrientation(old);
         layoutLegendTitleText(p) <- layoutLegendTitleText(old);
         layoutLegendTitleSide(p) <- layoutLegendTitleSide(old);
+        layoutShowNote(p) <- layoutShowNote(old);
         eval(p) <- eval(old);
         SHOW indicator OBJECTS indicator=p MANAGESESSION;
     }

@@ -36,6 +36,7 @@ eval 'Код' = DATA TEXT(Scatter);
 type (Scatter p) += TileType.scatter IF p IS Scatter;
 
 name (Scatter p) += name(p);
+note (Scatter p) += note(p);
 updateInterval (Scatter p) += updateInterval(p);
 
 horizontal 'Горизонтальная' = DATA BOOLEAN (Scatter);
@@ -67,7 +68,11 @@ trace (ScatterTrace bt) = JSON FROM
 
 data (Scatter b) = JSON FROM value = trace(ScatterTrace bt) WHERE scatter(bt) = b;
 
-plotly (Scatter p) = JSON FROM data = data(p), layout = layout(p);
+extraLayout (Scatter p) = JSON FROM
+    xaxis = axisAutomargin(p),
+    yaxis = axisAutomargin(p);
+
+plotly (Scatter p) = JSON FROM data = data(p), layout = concat(layout(p), extraLayout(p));
 value (Scatter p) = JSON FROM plotly = plotly(p);
 
 cachedValue = DATA LOCAL NESTED JSON (Scatter);
@@ -164,11 +169,17 @@ EXTEND FORM tiles
 
 // Дополнительные свойства подложки
 EXTEND FORM scatter
-    PROPERTIES (scatter) horizontal;
+    PROPERTIES (scatter) horizontal, layoutShowNote;
 
 DESIGN scatter {
     layoutMain {
         MOVE PROPERTY(horizontal(scatter));
+    }
+}
+
+DESIGN scatter {
+    notePane {
+        MOVE PROPERTY(layoutShowNote(scatter)) BEFORE PROPERTY(note(scatter));
     }
 }
 
@@ -209,6 +220,7 @@ copy 'Копировать' (Scatter old) {
         layoutLegendOrientation(p) <- layoutLegendOrientation(old);
         layoutLegendTitleText(p) <- layoutLegendTitleText(old);
         layoutLegendTitleSide(p) <- layoutLegendTitleSide(old);
+        layoutShowNote(p) <- layoutShowNote(old);
         eval(p) <- eval(old);
         FOR scatter(ScatterTrace oldScatterTrace)==old INLINE DO NEW scatterTrace=ScatterTrace {
             scatter(scatterTrace) <- p;
