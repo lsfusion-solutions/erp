@@ -18,7 +18,7 @@ class StopListEquipmentServer {
     private final static Logger processStopListLogger = Logger.getLogger("StopListLogger");
 
     static void processStopListInfo(EquipmentServerInterface remote, String sidEquipmentServer) throws RemoteException, SQLException {
-        processStopListLogger.info("Process StopListInfo");
+        processStopListLogger.info("Process StopListInfo, equipment server " + sidEquipmentServer);
         List<StopListInfo> stopListInfoList = remote.readStopListInfo(sidEquipmentServer);
         for (StopListInfo stopListInfo : stopListInfoList) {
             boolean succeeded = true;

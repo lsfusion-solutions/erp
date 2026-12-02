@@ -1,0 +1,130 @@
+MODULE EquipmentStopList;
+
+REQUIRE Equipment, StopList;
+
+NAMESPACE Equipment;
+
+TABLE stockStopListEquipmentServer (Stock, StopList, EquipmentServer);
+
+succeeded 'Загружен' = DATA BOOLEAN (Stock, StopList, EquipmentServer);
+dateTimeSucceeded 'Время загрузки' = DATA DATETIME (Stock, StopList, EquipmentServer);
+
+inStopList (Machinery m) = stopListReceiver(m) AND NOT inactive(m);
+
+countStopListMachinery (GroupMachinery gm) =
+    GROUP SUM 1 IF inStopList(Machinery m) BY groupMachinery(m) MATERIALIZED;
+
+stopListServer (GroupMachinery gm) = equipmentServer(gm)
+    IF active(gm) AND handlerModel(gm) AND id(stock(gm))
+    AND countStopListMachinery(gm) AND NOT inactive(equipmentServer(gm));
+
+inServer (Stock s, StopList l, EquipmentServer e) =
+    GROUP SUM 1 IF stopListServer(GroupMachinery gm) = e AND stock(gm) = s AND in(s, l) AND overIn(gm, l);
+
+serversSucceeded (Stock s, StopList l) =
+    (GROUP SUM 1 IF stopListServer(GroupMachinery gm) AND stock(gm) = s AND in(s, l) AND overIn(gm, l))
+    AND NOT (GROUP SUM 1 IF stopListServer(GroupMachinery gm) AND stock(gm) = s AND in(s, l) AND overIn(gm, l)
+        AND NOT succeeded(s, l, stopListServer(gm)));
+
+needToLoadCandidate (StopList l, EquipmentServer e) =
+    toExport(l) AND isPosted(l) AND number(l) AND
+    (GROUP SUM 1 IF stopListServer(GroupMachinery gm) = e AND in(stock(gm), l) AND overIn(gm, l)
+        AND NOT succeeded(stock(gm), l) AND NOT succeeded(stock(gm), l, e));
+
+succeededStock = DATA LOCAL BOOLEAN (STRING);
+
+succeedStopListServer (STRING number, STRING sidEquipmentServer) {
+    FOR StopList l = stopList(number) AND EquipmentServer e = sidTo(sidEquipmentServer) DO {
+        dateTimeSucceeded(Stock s, l, e) <- currentDateTime()
+            WHERE in(s, l) AND NOT dateTimeSucceeded(s, l, e) AND (succeededStock(id(s)) OR succeededStock(trim(id(s))));
+        succeeded(Stock s, l, e) <- TRUE
+            WHERE in(s, l) AND (succeededStock(id(s)) OR succeededStock(trim(id(s))));
+        succeeded(Stock s, l) <- TRUE
+            WHERE in(s, l) AND (succeededStock(id(s)) OR succeededStock(trim(id(s))))
+                AND NOT succeeded(s, l) AND inServer(s, l, e) AND serversSucceeded(s, l);
+    }
+}
+
+// параллельные серверы в своей сессии не видят ещё не применённую отметку другого сервера — повторная проверка в отдельной сессии
+succeedStopListIfComplete (STRING number) {
+    FOR StopList l = stopList(number) AND isPosted(l) AND toExport(l) DO {
+        succeeded(Stock s, l) <- TRUE WHERE in(s, l) AND NOT succeeded(s, l) AND serversSucceeded(s, l);
+    }
+}
+
+// снятие отметки одного сервера сбрасывает агрегатную отметку склада без очистки отметок остальных серверов
+skipDropServerSucceeded = DATA LOCAL BOOLEAN (Stock, StopList);
+
+changeSucceeded (Stock s, StopList l, EquipmentServer e) {
+    INPUT b = BOOLEAN DO {
+        succeeded(s, l, e) <- b;
+        dateTimeSucceeded(s, l, e) <- currentDateTime() IF b;
+        IF b THEN {
+            IF inServer(s, l, e) AND serversSucceeded(s, l) THEN {
+                skipDropServerSucceeded(s, l) <- NULL;
+                succeeded(s, l) <- TRUE;
+            }
+        } ELSE {
+            IF inServer(s, l, e) AND succeeded(s, l) THEN {
+                skipDropServerSucceeded(s, l) <- TRUE;
+                succeeded(s, l) <- NULL;
+            }
+        }
+    }
+}
+
+WHEN FORMS stopList (CHANGED(exclude(StopList l)) OR CHANGED(countChangedSkus(l))) AND isPosted(l) DO {
+    succeeded(Stock st, l, EquipmentServer e) <- NULL;
+    dateTimeSucceeded(Stock st, l, EquipmentServer e) <- NULL;
+}
+
+WHEN DROPPED(succeeded(Stock s, StopList l)) AND s IS Stock AND l IS StopList AND NOT skipDropServerSucceeded(s, l) DO {
+    succeeded(s, l, EquipmentServer e) <- NULL;
+    dateTimeSucceeded(s, l, EquipmentServer e) <- NULL;
+}
+
+EXTEND FORM stopList
+    OBJECTS es = EquipmentServer BEFORE gm
+    PROPERTIES(es) READONLY name, sid
+    PROPERTIES(ts, sl, es) succeeded ON CHANGE changeSucceeded(ts, sl, es), dateTimeSucceeded READONLY
+    FILTERS inServer(ts, sl, es)
+
+    PROPERTIES(gm) READONLY nameEquipmentServer
+    FILTERGROUP server FILTER 'По серверу' equipmentServer(gm) = es
+;
+
+DESIGN stopList {
+    stocks {
+        NEW stockMachinery {
+            fill = 1;
+            horizontal = TRUE;
+            MOVE BOX(es) {
+                caption = 'Серверы оборудования';
+                fill = 1;
+            }
+            MOVE BOX(gm) {
+                caption = 'Группы оборудования';
+                fill = 2;
+            }
+        }
+    }
+}
+
+EXTEND FORM stopLists
+    OBJECTS es = EquipmentServer
+    PROPERTIES(es) READONLY name, sid
+    PROPERTIES(st, sl, es) READONLY succeeded, dateTimeSucceeded
+    FILTERS inServer(st, sl, es)
+;
+
+DESIGN stopLists {
+    documentDetail {
+        NEW stocksContainer BEFORE printTab {
+            caption = 'Склады';
+            horizontal = TRUE;
+            fill = 1;
+            MOVE BOX(st) { fill = 2; }
+            MOVE BOX(es) { fill = 1; }
+        }
+    }
+}

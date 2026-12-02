@@ -11,6 +11,7 @@ import lsfusion.base.col.interfaces.immutable.ImMap;
 import lsfusion.base.col.interfaces.immutable.ImOrderMap;
 import lsfusion.base.col.interfaces.immutable.ImRevMap;
 import lsfusion.interop.form.property.Compare;
+import lsfusion.server.data.expr.Expr;
 import lsfusion.server.data.expr.key.KeyExpr;
 import lsfusion.server.data.query.build.QueryBuilder;
 import lsfusion.server.data.sql.exception.SQLHandledException;
@@ -24,8 +25,9 @@ import lsfusion.server.logics.BusinessLogics;
 import lsfusion.server.logics.action.controller.stack.ExecutionStack;
 import lsfusion.server.logics.action.session.DataSession;
 import lsfusion.server.logics.classes.ConcreteClass;
-import lsfusion.server.logics.classes.ValueClass;
+import lsfusion.server.logics.classes.data.StringClass;
 import lsfusion.server.logics.classes.user.ConcreteCustomClass;
+import lsfusion.server.logics.classes.user.CustomClass;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
@@ -43,6 +45,7 @@ import static org.apache.commons.lang3.StringUtils.trimToEmpty;
 public class StopListEquipmentServer {
     static ScriptingLogicsModule cashRegisterLM;
     static ScriptingLogicsModule equipmentLM;
+    static ScriptingLogicsModule equipmentStopListLM;
     static ScriptingLogicsModule machineryLM;
     static ScriptingLogicsModule scalesLM;
     static ScriptingLogicsModule scalesItemLM;
@@ -51,6 +54,7 @@ public class StopListEquipmentServer {
     public static void init(BusinessLogics BL) {
         cashRegisterLM = BL.getModule("EquipmentCashRegister");
         equipmentLM = BL.getModule("Equipment");
+        equipmentStopListLM = BL.getModule("EquipmentStopList");
         machineryLM = BL.getModule("Machinery");
         scalesLM = BL.getModule("EquipmentScales");
         scalesItemLM = BL.getModule("ScalesItem");
@@ -61,12 +65,22 @@ public class StopListEquipmentServer {
         return (cashRegisterLM != null || scalesLM != null)  && stopListLM != null;
     }
 
-    public static List<StopListInfo> readStopListInfo(EquipmentServer server) throws SQLException {
+    public static List<StopListInfo> readStopListInfo(BusinessLogics BL, ExecutionStack stack, EquipmentServer server, String sidEquipmentServer) throws SQLException {
 
         List<StopListInfo> stopListInfoList = new ArrayList<>();
         Map<String, StopListInfo> stopListInfoMap = new HashMap<>();
         if(machineryLM != null && stopListLM != null) {
+            Set<String> incompleteStopLists = Collections.emptySet();
             try (DataSession session = server.createSession()) {
+                ObjectValue equipmentServerObject = null;
+                if (equipmentStopListLM != null) {
+                    if (sidEquipmentServer == null)
+                        return stopListInfoList;
+                    equipmentServerObject = equipmentLM.findProperty("sidTo[STRING[20]]").readClasses(session, new DataObject(sidEquipmentServer));
+                    if (!(equipmentServerObject instanceof DataObject))
+                        return stopListInfoList;
+                }
+
                 KeyExpr stopListExpr = new KeyExpr("stopList");
                 ImRevMap<Object, KeyExpr> slKeys = MapFact.singletonRev("stopList", stopListExpr);
                 QueryBuilder<Object, Object> slQuery = new QueryBuilder<>(slKeys);
@@ -77,9 +91,13 @@ public class StopListEquipmentServer {
                 for (int i = 0; i < slProperties.length; i++) {
                     slQuery.addProperty(slNames[i], slProperties[i].getExpr(stopListExpr));
                 }
-                slQuery.and(stopListLM.findProperty("number[StopList]").getExpr(stopListExpr).getWhere());
-                slQuery.and(stopListLM.findProperty("isPosted[StopList]").getExpr(stopListExpr).getWhere());
-                slQuery.and(stopListLM.findProperty("toExportMachinery[StopList]").getExpr(stopListExpr).getWhere());
+                if (equipmentStopListLM != null) {
+                    slQuery.and(equipmentStopListLM.findProperty("needToLoadCandidate[StopList,EquipmentServer]").getExpr(stopListExpr, equipmentServerObject.getExpr()).getWhere());
+                } else {
+                    slQuery.and(stopListLM.findProperty("number[StopList]").getExpr(stopListExpr).getWhere());
+                    slQuery.and(stopListLM.findProperty("isPosted[StopList]").getExpr(stopListExpr).getWhere());
+                    slQuery.and(stopListLM.findProperty("toExportMachinery[StopList]").getExpr(stopListExpr).getWhere());
+                }
                 ImOrderMap<ImMap<Object, DataObject>, ImMap<Object, ObjectValue>> slResult = slQuery.executeClasses(session,
                         MapFact.singletonOrder((Object) "numberStopList", false));
 
@@ -103,26 +121,29 @@ public class StopListEquipmentServer {
                     QueryBuilder<Object, Object> stockQuery = new QueryBuilder<>(stockKeys);
                     stockQuery.addProperty("idStock", stopListLM.findProperty("id[Stock]").getExpr(stockExpr));
                     stockQuery.addProperty("nppGroupMachinery", machineryLM.findProperty("npp[GroupMachinery]").getExpr(groupMachineryExpr));
-                    stockQuery.and(stopListLM.findProperty("id[Stock]").getExpr(stockExpr).getWhere());
                     stockQuery.and(stopListLM.findProperty("in[Stock,StopList]").getExpr(stockExpr, stopListObject.getExpr()).getWhere());
                     stockQuery.and(stopListLM.findProperty("overIn[GroupMachinery,StopList]").getExpr(groupMachineryExpr, stopListObject.getExpr()).getWhere());
-                    stockQuery.and(stopListLM.findProperty("notSucceeded[Stock,StopList]").getExpr(stockExpr, stopListObject.getExpr()).getWhere());
                     stockQuery.and(machineryLM.findProperty("stock[GroupMachinery]").getExpr(groupMachineryExpr).compare(stockExpr, Compare.EQUALS));
-                    stockQuery.and(equipmentLM.findProperty("equipmentServer[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
-                    stockQuery.and(machineryLM.findProperty("active[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+                    if (equipmentStopListLM != null) {
+                        stockQuery.and(equipmentStopListLM.findProperty("stopListServer[GroupMachinery]").getExpr(groupMachineryExpr).compare(equipmentServerObject.getExpr(), Compare.EQUALS));
+                        stockQuery.and(stopListLM.findProperty("succeeded[Stock,StopList]").getExpr(stockExpr, stopListObject.getExpr()).getWhere().not());
+                        stockQuery.and(equipmentStopListLM.findProperty("succeeded[Stock,StopList,EquipmentServer]").getExpr(stockExpr, stopListObject.getExpr(), equipmentServerObject.getExpr()).getWhere().not());
+                    } else {
+                        stockQuery.and(stopListLM.findProperty("id[Stock]").getExpr(stockExpr).getWhere());
+                        stockQuery.and(stopListLM.findProperty("notSucceeded[Stock,StopList]").getExpr(stockExpr, stopListObject.getExpr()).getWhere());
+                        stockQuery.and(equipmentLM.findProperty("equipmentServer[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+                        stockQuery.and(machineryLM.findProperty("active[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+                    }
                     ImOrderMap<ImMap<Object, DataObject>, ImMap<Object, ObjectValue>> stockResult = stockQuery.executeClasses(session);
                     for (int j = 0; j < stockResult.size(); j++) {
                         ImMap<Object, ObjectValue> stockEntry = stockResult.getValue(j);
                         String idStock = trim((String) stockEntry.get("idStock").getValue());
                         idStockSet.add(idStock);
                         if(stockMap == null)
-                            stockMap = getStockMap(session, stopListObject);
+                            stockMap = getStockMap(session, stopListObject, equipmentServerObject);
                         if(stockMap.containsKey(idStock))
                             for (Map.Entry<String, Set<MachineryInfo>> entry : stockMap.get(idStock).entrySet()) {
-                                if (handlerMachineryMap.containsKey(entry.getKey()))
-                                    handlerMachineryMap.get(entry.getKey()).addAll(entry.getValue());
-                                else
-                                    handlerMachineryMap.put(entry.getKey(), entry.getValue());
+                                handlerMachineryMap.computeIfAbsent(entry.getKey(), k -> new HashSet<>()).addAll(entry.getValue());
                             }
                         Integer groupMachinery = (Integer) stockEntry.get("nppGroupMachinery").getValue();
                         Set<String> itemsInGroupMachinerySet = new HashSet<>();
@@ -143,15 +164,51 @@ public class StopListEquipmentServer {
                 }
 
                 stopListInfoList.addAll(stopListInfoMap.values());
+                if (equipmentStopListLM != null) {
+                    incompleteStopLists = getIncompleteStopLists(session, equipmentServerObject);
+                }
             } catch (ScriptingErrorLog.SemanticErrorException | SQLHandledException e) {
                 throw Throwables.propagate(e);
+            }
+            if (!incompleteStopLists.isEmpty()) {
+                try (DataSession session = server.createSession()) {
+                    LA<?> completeAction = equipmentStopListLM.findAction("succeedStopListIfComplete[STRING]");
+                    for (String numberStopList : incompleteStopLists) {
+                        completeAction.execute(session, stack, new DataObject(numberStopList));
+                    }
+                    session.applyException(BL, stack);
+                } catch (Exception e) {
+                    EquipmentLoggers.equipmentLogger.error("Failed to complete stop-lists " + incompleteStopLists, e);
+                }
             }
         }
 
         return stopListInfoList;
     }
 
-    private static Map<String, Map<String, Set<MachineryInfo>>> getStockMap(DataSession session, DataObject stopListObject) throws ScriptingErrorLog.SemanticErrorException, SQLException, SQLHandledException {
+    private static Set<String> getIncompleteStopLists(DataSession session, ObjectValue equipmentServerObject) throws ScriptingErrorLog.SemanticErrorException, SQLException, SQLHandledException {
+        Set<String> numbers = new HashSet<>();
+        KeyExpr stockExpr = new KeyExpr("stock");
+        KeyExpr stopListExpr = new KeyExpr("stopList");
+        ImRevMap<Object, KeyExpr> keys = MapFact.toRevMap("stock", stockExpr, "stopList", stopListExpr);
+        QueryBuilder<Object, Object> query = new QueryBuilder<>(keys);
+        query.addProperty("numberStopList", stopListLM.findProperty("number[StopList]").getExpr(stopListExpr));
+        query.and(equipmentStopListLM.findProperty("succeeded[Stock,StopList,EquipmentServer]").getExpr(stockExpr, stopListExpr, equipmentServerObject.getExpr()).getWhere());
+        query.and(stopListLM.findProperty("in[Stock,StopList]").getExpr(stockExpr, stopListExpr).getWhere());
+        query.and(stopListLM.findProperty("succeeded[Stock,StopList]").getExpr(stockExpr, stopListExpr).getWhere().not());
+        query.and(stopListLM.findProperty("isPosted[StopList]").getExpr(stopListExpr).getWhere());
+        query.and(stopListLM.findProperty("toExport[StopList]").getExpr(stopListExpr).getWhere());
+        query.and(equipmentStopListLM.findProperty("serversSucceeded[Stock,StopList]").getExpr(stockExpr, stopListExpr).getWhere());
+        ImOrderMap<ImMap<Object, Object>, ImMap<Object, Object>> result = query.execute(session);
+        for (int i = 0, size = result.size(); i < size; i++) {
+            String number = trim((String) result.getValue(i).get("numberStopList"));
+            if (number != null)
+                numbers.add(number);
+        }
+        return numbers;
+    }
+
+    private static Map<String, Map<String, Set<MachineryInfo>>> getStockMap(DataSession session, DataObject stopListObject, ObjectValue equipmentServerObject) throws ScriptingErrorLog.SemanticErrorException, SQLException, SQLHandledException {
         Map<String, Map<String, Set<MachineryInfo>>> stockMap = new HashMap<>();
 
         KeyExpr groupMachineryExpr = new KeyExpr("groupMachinery");
@@ -172,15 +229,23 @@ public class StopListEquipmentServer {
             machineryQuery.addProperty("useValueIdUOM", cashRegisterLM.findProperty("useValueIdUOM[CashRegister]").getExpr(machineryExpr));
         }
 
-        machineryQuery.and(machineryLM.findProperty("handlerModel[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
-        machineryQuery.and(machineryLM.findProperty("idStock[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
         machineryQuery.and(machineryLM.findProperty("groupMachinery[Machinery]").getExpr(machineryExpr).compare(groupMachineryExpr, Compare.EQUALS));
-        machineryQuery.and(machineryLM.findProperty("active[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
         machineryQuery.and(stopListLM.findProperty("overIn[GroupMachinery,StopList]").getExpr(groupMachineryExpr, stopListObject.getExpr()).getWhere());
-        machineryQuery.and(equipmentLM.findProperty("equipmentServer[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+        if (equipmentStopListLM != null) {
+            Expr stockExpr = machineryLM.findProperty("stock[GroupMachinery]").getExpr(groupMachineryExpr);
+            machineryQuery.and(equipmentStopListLM.findProperty("stopListServer[GroupMachinery]").getExpr(groupMachineryExpr).compare(equipmentServerObject.getExpr(), Compare.EQUALS));
+            machineryQuery.and(equipmentStopListLM.findProperty("inStopList[Machinery]").getExpr(machineryExpr).getWhere());
+            machineryQuery.and(stopListLM.findProperty("succeeded[Stock,StopList]").getExpr(stockExpr, stopListObject.getExpr()).getWhere().not());
+            machineryQuery.and(equipmentStopListLM.findProperty("succeeded[Stock,StopList,EquipmentServer]").getExpr(stockExpr, stopListObject.getExpr(), equipmentServerObject.getExpr()).getWhere().not());
+        } else {
+            machineryQuery.and(machineryLM.findProperty("handlerModel[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+            machineryQuery.and(machineryLM.findProperty("idStock[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+            machineryQuery.and(machineryLM.findProperty("active[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+            machineryQuery.and(equipmentLM.findProperty("equipmentServer[GroupMachinery]").getExpr(groupMachineryExpr).getWhere());
+        }
         ImOrderMap<ImMap<Object, DataObject>, ImMap<Object, ObjectValue>> machineryResult = machineryQuery.executeClasses(session);
-        ValueClass cashRegisterClass = cashRegisterLM == null ? null : cashRegisterLM.findClass("CashRegister");
-        ValueClass scalesClass = scalesLM == null ? null : scalesLM.findClass("Scales");
+        CustomClass cashRegisterClass = cashRegisterLM == null ? null : (CustomClass) cashRegisterLM.findClass("CashRegister");
+        CustomClass scalesClass = scalesLM == null ? null : (CustomClass) scalesLM.findClass("Scales");
         for (int i = 0; i < machineryResult.size(); i++) {
             ImMap<Object, ObjectValue> values = machineryResult.getValue(i);
             Integer nppGroupMachinery = (Integer) values.get("nppGroupMachinery").getValue();
@@ -189,16 +254,19 @@ public class StopListEquipmentServer {
             String port = trim((String) values.get("portMachinery").getValue());
             Integer nppMachinery = (Integer) values.get("nppMachinery").getValue();
             ConcreteClass machineryClass = machineryResult.getKey(i).get("machinery").objectClass;
-            boolean isCashRegister = machineryClass != null && machineryClass.equals(cashRegisterClass);
-            boolean isScales = machineryClass != null && machineryClass.equals(scalesClass);
-            String idStockGroupMachinery = (String) values.get("idStockGroupMachinery").getValue();
-            Integer overDepartNumber = (Integer) values.get("overDepartmentNumber").getValue();
-            boolean useValueIdUOM = values.get("useValueIdUOM").getValue() != null;
+            boolean isCashRegister = cashRegisterClass != null && machineryClass instanceof CustomClass && ((CustomClass) machineryClass).isChild(cashRegisterClass);
+            boolean isScales = scalesClass != null && machineryClass instanceof CustomClass && ((CustomClass) machineryClass).isChild(scalesClass);
+            //only cash registers and scales receive stop lists, the rest must not enter the distribution
+            if(!isCashRegister && !isScales)
+                continue;
+            String idStockGroupMachinery = trim((String) values.get("idStockGroupMachinery").getValue());
 
             Map<String, Set<MachineryInfo>> handlerMap = stockMap.containsKey(idStockGroupMachinery) ? stockMap.get(idStockGroupMachinery) : new HashMap<>();
             if(!handlerMap.containsKey(handlerModel))
                 handlerMap.put(handlerModel, new HashSet<>());
             if(isCashRegister) {
+                Integer overDepartNumber = (Integer) values.get("overDepartmentNumber").getValue();
+                boolean useValueIdUOM = values.get("useValueIdUOM").getValue() != null;
                 handlerMap.get(handlerModel).add(new CashRegisterInfo(nppGroupMachinery, nppMachinery, handlerModel, port,
                         directory, idStockGroupMachinery, overDepartNumber, useValueIdUOM));
             } else if(isScales){
@@ -315,16 +383,39 @@ public class StopListEquipmentServer {
         }
     }
 
-    public static void succeedStopList(BusinessLogics BL, ExecutionStack stack, EquipmentServer server, String numberStopList, Set<String> idStockSet) {
-        if(stopListLM != null) {
-            try (DataSession session = server.createSession()) {
-                LA<?> succeedStopListAction = stopListLM.findAction("succeedStopList[STRING,STRING]");
-                for (String idStock : idStockSet) {
-                    succeedStopListAction.execute(session, stack, new DataObject(numberStopList), new DataObject(idStock));
+    public static void succeedStopList(BusinessLogics BL, ExecutionStack stack, EquipmentServer server, String numberStopList, Set<String> idStockSet, String sidEquipmentServer) {
+        if (stopListLM != null && !idStockSet.isEmpty()) {
+            if (equipmentStopListLM != null) {
+                try (DataSession session = server.createSession()) {
+                    LP<?> succeededStock = equipmentStopListLM.findProperty("succeededStock[STRING]");
+                    for (String idStock : idStockSet) {
+                        if (idStock != null)
+                            succeededStock.change(true, session, new DataObject(idStock, StringClass.instance));
+                    }
+                    equipmentStopListLM.findAction("succeedStopListServer[STRING,STRING]")
+                            .execute(session, stack, new DataObject(numberStopList), new DataObject(sidEquipmentServer));
+                    session.applyException(BL, stack);
+                } catch (Exception e) {
+                    throw Throwables.propagate(e);
                 }
-                session.applyException(BL, stack);
-            } catch (Exception e) {
-                throw Throwables.propagate(e);
+                //parallel servers don't see each other's uncommitted marks, so completeness of this stop-list is rechecked in a new session
+                try (DataSession session = server.createSession()) {
+                    equipmentStopListLM.findAction("succeedStopListIfComplete[STRING]")
+                            .execute(session, stack, new DataObject(numberStopList));
+                    session.applyException(BL, stack);
+                } catch (Exception e) {
+                    EquipmentLoggers.equipmentLogger.error("Failed to complete stop-list " + numberStopList, e);
+                }
+            } else {
+                try (DataSession session = server.createSession()) {
+                    LA<?> succeedStopListAction = stopListLM.findAction("succeedStopList[STRING,STRING]");
+                    for (String idStock : idStockSet) {
+                        succeedStopListAction.execute(session, stack, new DataObject(numberStopList), new DataObject(idStock));
+                    }
+                    session.applyException(BL, stack);
+                } catch (Exception e) {
+                    throw Throwables.propagate(e);
+                }
             }
         }
     }

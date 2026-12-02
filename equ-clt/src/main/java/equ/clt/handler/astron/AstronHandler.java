@@ -2202,7 +2202,7 @@ public class AstronHandler extends DefaultCashRegisterHandler<AstronSalesBatch, 
                             }
 
                         } catch (Exception e) {
-                            astronLogger.error("sendStopListInfo error", e);
+                            astronLogger.error("sendStopListInfo error, " + logInfo + ", " + params.connectionString + ", user " + params.user, e);
                             throw Throwables.propagate(e);
                         } finally {
                             connectionSemaphoreRemove(params, directory, logInfo);

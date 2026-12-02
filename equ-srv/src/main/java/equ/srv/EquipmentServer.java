@@ -279,7 +279,7 @@ public class EquipmentServer extends RmiServer implements EquipmentServerInterfa
     @Override
     public List<StopListInfo> readStopListInfo(String sidEquipmentServer) throws SQLException {
         logSourceHost("readStopList");
-        return StopListEquipmentServer.readStopListInfo(this);
+        return StopListEquipmentServer.readStopListInfo(getBusinessLogics(), getStack(), this, sidEquipmentServer);
     }
 
     @Override
@@ -314,7 +314,7 @@ public class EquipmentServer extends RmiServer implements EquipmentServerInterfa
 
     @Override
     public void succeedStopList(String sidEquipmentServer, String numberStopList, Set<String> idStockSet) {
-        StopListEquipmentServer.succeedStopList(getBusinessLogics(), getStack(), this, numberStopList, idStockSet);
+        StopListEquipmentServer.succeedStopList(getBusinessLogics(), getStack(), this, numberStopList, idStockSet, sidEquipmentServer);
     }
 
     @Override
