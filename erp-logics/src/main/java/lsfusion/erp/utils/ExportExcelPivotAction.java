@@ -150,7 +150,7 @@ public abstract class ExportExcelPivotAction extends InternalAction {
                     String fieldValue = null;
                     for (PropertyDrawView property : properties) {
                         if (property.entity.getSID().equals(field)) {
-                            //replace deprecated usage after upgrading erp to 6.3
+                            //todo: replace deprecated getCaption with property.entity.getCaption() after upgrading erp to 7.0
                             //fieldValue = property.entity.getCaption().toString();
                             fieldValue = property.getCaption().toString();
                             break;
