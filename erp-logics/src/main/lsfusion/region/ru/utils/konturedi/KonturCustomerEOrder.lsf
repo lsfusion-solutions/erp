@@ -321,8 +321,12 @@ sendPurchaseOrderKontur 'Отправить заказ (Контур.EDI)' (EOrd
 }
 
 beforeSendPurhcase ABSTRACT LIST(Purchase.Order);
+// реализация beforeSendPurhcase выставляет флаг, чтобы запретить отправку
+cancelSendPurchase = DATA LOCAL BOOLEAN ();
 sendPurchase 'Отправить заказ EDI' (Purchase.Order o) {
+    cancelSendPurchase() <- NULL;
     beforeSendPurhcase(o);
+    IF cancelSendPurchase() THEN RETURN;
     IF exported(o) OR isSent(o) THEN {
         MESSAGE 'Заказ ' + number(o) + ' уже отправлен ';
     } ELSE {
