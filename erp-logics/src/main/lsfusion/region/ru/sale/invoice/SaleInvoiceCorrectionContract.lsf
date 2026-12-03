@@ -20,9 +20,11 @@ overContractLedgerDateTime = ABSTRACT DATETIME (InvoiceCorrection);
 contractLedgerDateTime (InvoiceCorrection i) = OVERRIDE overContractLedgerDateTime(i), dateTime(i);
 @implementContractLedger(, InvoiceCorrection, contractSku, contractLedgerDateTime);
 sum[ContractLedger](InvoiceCorrection contractLedger) += OVERRIDE contractSum(contractLedger), diffInvoiceSumInvoiceCorrectionDetail(contractLedger);
+skip[ContractLedger](InvoiceCorrection l) += skipContractLedger(operation(l));
 
 @implementContractLedger(a, InvoiceCorrection, contractSku);
 sum[ContractALedger](InvoiceCorrection contractALedger) += OVERRIDE contractSum(contractALedger), diffInvoiceSumInvoiceCorrectionDetail(contractALedger);
+skip[ContractALedger](InvoiceCorrection l) += skipContractLedger(operation(l));
 
 //закрытие долгов
 CLASS InvoiceCorrectionInContractLedger: InContractLedger;
@@ -45,6 +47,7 @@ paymentCondition[InContractLedger](InvoiceCorrectionInContractLedger inContractL
     
 sum[InContractLedger](InvoiceCorrectionInContractLedger inContractLedger) += OVERRIDE contractSum(invoiceCorrection(inContractLedger)), 
                                                                                       diffInvoiceSumInvoiceCorrectionDetail(invoiceCorrection(inContractLedger)); 
+skip[InContractLedger](InvoiceCorrectionInContractLedger l) += skipContractLedger(operation(invoiceCorrection(l)));
 
 CLASS InvoiceCorrectionOutContractLedger: OutContractLedger;
 
@@ -59,3 +62,4 @@ description[OutContractLedger](InvoiceCorrectionOutContractLedger outContractLed
     
 sum[OutContractLedger](InvoiceCorrectionOutContractLedger outContractLedger) += OVERRIDE -contractSum(invoiceCorrection(outContractLedger)), 
                                                                                       -diffInvoiceSumInvoiceCorrectionDetail(invoiceCorrection(outContractLedger)); 
+skip[OutContractLedger](InvoiceCorrectionOutContractLedger l) += skipContractLedger(operation(invoiceCorrection(l)));

@@ -12,9 +12,11 @@ NAMESPACE Purchase;
 reverseContractSum = ABSTRACT NUMERIC[18,4] (Invoice);
 customInvoiceSum = ABSTRACT NUMERIC[18,4] (Invoice); // предполагаем, что не используем reverseContractSum
 sum[ContractALedger](Invoice contractALedger) += OVERRIDE contractSum(contractALedger), customInvoiceSum(contractALedger),(invoiceSumInvoiceDetail(contractALedger) (-) reverseContractSum(contractALedger));
+skip[ContractALedger](Invoice l) += skipContractLedger(operation(l));
 
 TABLE invoicePaymentPeriod (Invoice, PaymentPeriod);
 @implementContractPrepaymentLedger(invoice, invoiceSumInvoiceDetail, contractSku);
+skip[ContractLedger](InvoiceContractLedger l) += skipContractLedger(operation(invoice(l)));
 
 overLedgerDateTime = ABSTRACT DATETIME (Invoice);
 ledgerDateTime(Invoice i) = OVERRIDE overLedgerDateTime(i), dateTime(i);
@@ -22,6 +24,7 @@ ledgerDateTime(Invoice i) = OVERRIDE overLedgerDateTime(i), dateTime(i);
 
 extraSum = ABSTRACT NUMERIC[18,4] (Invoice);
 sum[InContractLedger](Invoice l) += (OVERRIDE contractSum(l), customInvoiceSum(l), (invoiceSumInvoiceDetail(l) (-) reverseContractSum(l))) (-) extraSum(l);
+skip[InContractLedger](Invoice l) += skipContractLedger(operation(l));
 
 extraInContractLedger = ABSTRACT InContractLedger (InvoiceContractLedger);
 inContractLedger[ContractLedger](InvoiceContractLedger l) += OVERRIDE extraInContractLedger(l), invoice(l);
