@@ -14,8 +14,16 @@ name(PharmacyPriceGroup group) += name(group);
 inactive 'Неактивный' = DATA BOOLEAN (PharmacyPriceGroup) IN itemBase;
 active 'Активный' (PharmacyPriceGroup group) = group IS PharmacyPriceGroup AND NOT inactive(group);
 
-is366 '366-й указ' = DATA BOOLEAN (PharmacyPriceGroup);
-is713 '713-е постановление' = DATA BOOLEAN (PharmacyPriceGroup);
+CLASS PriceGroupLimitType 'Тип ограничения' {
+    decree366 '366-й указ',
+    decree713 '713-е постановление'
+}
+
+limitType 'Тип ограничения' = DATA PriceGroupLimitType (PharmacyPriceGroup) IN itemBase;
+nameLimitType 'Тип ограничения' (PharmacyPriceGroup group) = caption(limitType(group)) CHARWIDTH 20;
+
+is366 '366-й указ' (PharmacyPriceGroup group) = limitType(group) == PriceGroupLimitType.decree366;
+is713 '713-е постановление' (PharmacyPriceGroup group) = limitType(group) == PriceGroupLimitType.decree713;
 
 sumMarkups 'Суммировать надбавки опта и розницы по 366 указу для расценки' = DATA BOOLEAN (PharmacyPriceGroup) IN itemBase;
 
@@ -24,32 +32,21 @@ CONSTRAINT SET(sumMarkups(PharmacyPriceGroup pg)) AND NOT is366(pg)
 
 maxTotalLimitMarkup 'Максимальная общая надбавка опта и розницы' =  DATA NUMERIC[8,3] (PharmacyPriceGroup) IN itemBase;
 
-setIs713 = DATA BOOLEAN ();
+//todo: удалить после миграции
+migratePriceGroupLimitType = DATA BOOLEAN () TABLE migrate;
+
+dataIs366 = DATA BOOLEAN (PharmacyPriceGroup);
+dataIs713 = DATA BOOLEAN (PharmacyPriceGroup);
 
 onStarted() + {
-    NEWSESSION {
-        IF NOT setIs713() THEN {
-            applyOnlyData();
-            setIs713() <- TRUE;
-            IF NOT (GROUP SUM 1 IF is713(PharmacyPriceGroup pg)) THEN {
-                is713(PharmacyPriceGroup g) <- TRUE WHERE maxTotalLimitMarkup(g);
-            }
-            APPLY;
-        }
+    IF NOT migratePriceGroupLimitType() THEN NEWSESSION {
+        limitType(PharmacyPriceGroup g) <- PriceGroupLimitType.decree713 WHERE dataIs713(g);
+        limitType(PharmacyPriceGroup g) <- PriceGroupLimitType.decree366 WHERE dataIs366(g);
+        //ценовые группы, где были заданы оба признака (366 и 713), получили тип 366
+        migratePriceGroupLimitType() <- TRUE;
+        APPLY;
     }
 }
-
-//отключил классификатор за его ненадобностью
-//CLASS PharmacyGroupType 'Классификатор ценовых групп': GroupType;
-//TABLE pharmacyGroupType (PharmacyGroupType);
-
-//name 'Наименование' = DATA ISTRING[100](PharmacyGroupType) IN id CHARWIDTH 25;
-//name(PharmacyGroupType group)+=name(group);
-
-//pharmacyTypeGroup = DATA PharmacyGroupType(PharmacyPriceGroup);
-//namePharmacyTypeGroup 'Наименование классификатора' = name(pharmacyTypeGroup(PharmacyPriceGroup group));
-
-//groupType(PharmacyPriceGroup group) += pharmacyTypeGroup(group);
 
 pharmacyPriceGroup = ABSTRACT PharmacyPriceGroup (Sku) MATERIALIZED;
 namePharmacyPriceGroup 'Ценовая группа' (Sku sku) = name(pharmacyPriceGroup(sku));
@@ -62,8 +59,6 @@ isNot713PharmacyPriceGroup (Sku s) = id(pharmacyPriceGroup(s)) AND NOT is713(pha
 
 calcMaxTotalLimitMarkup(Sku s, NUMERIC[8,4] baseMarkup) = trunc(((100.0 + maxTotalLimitMarkup(pharmacyPriceGroup(s)))
     /(100.0 + baseMarkup)-1)*100, 2);
-
-//group(PharmacyGroupType type, Sku sku) += WHEN type IS PharmacyGroupType AND sku IS Sku THEN pharmacyPriceGroup(sku);
 
 @defineObjectItemAttribute(pharmacyPriceGroup, PharmacyPriceGroup, name, 'Ценовая группа', itemPharmacy);
 
@@ -147,7 +142,7 @@ isActive 'Действующий' (PharmacyPriceInterval interval) =
 FORM pharmacyMarkups 'Ценовые группы'
 
     OBJECTS g=PharmacyPriceGroup
-    PROPERTIES(g) inactive, name, id SHOWIF showIDs(), maxTotalLimitMarkup, is366, sumMarkups, is713
+    PROPERTIES(g) inactive, name, id SHOWIF showIDs(), maxTotalLimitMarkup, nameLimitType, is366 READONLY, sumMarkups, is713 READONLY
     PROPERTIES(g) NEW, DELETE GRID
     ORDERS id(g)
     FILTERGROUP active
@@ -247,7 +242,7 @@ NAVIGATOR {
 
 FORM pharmacyPriceGroups 'Ценовые группы'
     OBJECTS g=PharmacyPriceGroup
-    PROPERTIES(g) READONLY inactive, name, id SHOWIF showIDs(), maxTotalLimitMarkup, is366, sumMarkups, is713
+    PROPERTIES(g) READONLY inactive, name, id SHOWIF showIDs(), maxTotalLimitMarkup, nameLimitType, is366, sumMarkups, is713
     ORDERS id(g)
     FILTERGROUP active
         FILTER 'Активные' active(g) DEFAULT
@@ -274,7 +269,7 @@ DESIGN pharmacyPriceGroups {
 EXTEND FORM attributesItem
     OBJECTS pharmacyPriceGroup=PharmacyPriceGroup
     PROPERTIES in(pharmacyPriceGroup)       
-    PROPERTIES(pharmacyPriceGroup) inactive, name, id SHOWIF showIDs(), maxTotalLimitMarkup, is366, sumMarkups, is713
+    PROPERTIES(pharmacyPriceGroup) inactive, name, id SHOWIF showIDs(), maxTotalLimitMarkup, nameLimitType, is366 READONLY, sumMarkups, is713 READONLY
     PROPERTIES(pharmacyPriceGroup) NEW, DELETE         
     PROPERTIES replace(pharmacyPriceGroup) TOOLBAR        
     ORDERS id(pharmacyPriceGroup)
@@ -355,7 +350,7 @@ loadDefaultPharmacyPriceInterval 'Добавить интервал цен це�
 
 loadDefaultPharmacyPriceGroups 'Загрузить стандартные ценовые группы(указ 366) и надбавки для них' ()  { 
     loadDefaultPharmacyPriceGroup('Лекарственные средства', 'Лекарственные средства');
-        is366(pharmacyPriceGroup('Лекарственные средства')) <- TRUE;
+        limitType(pharmacyPriceGroup('Лекарственные средства')) <- PriceGroupLimitType.decree366;
         loadDefaultPharmacyPriceInterval('Лекарственные средства', 0.00, 9.00, 30.00);
         loadDefaultPharmacyPriceInterval('Лекарственные средства', 0.50, 8.00, 25.00);
         loadDefaultPharmacyPriceInterval('Лекарственные средства', 1.00, 7.00, 14.00);
@@ -365,7 +360,7 @@ loadDefaultPharmacyPriceGroups 'Загрузить стандартные цен
         loadDefaultPharmacyPriceInterval('Лекарственные средства', 10.00, 2.00, 1.00);
 
     loadDefaultPharmacyPriceGroup('Изделия медицинского назначения', 'Изделия медицинского назначения');
-        is366(pharmacyPriceGroup('Изделия медицинского назначения')) <- TRUE;
+        limitType(pharmacyPriceGroup('Изделия медицинского назначения')) <- PriceGroupLimitType.decree366;
         loadDefaultPharmacyPriceInterval('Изделия медицинского назначения', 0.00, 11.00, 30.00);
         loadDefaultPharmacyPriceInterval('Изделия медицинского назначения', 0.50, 8.00, 25.00);
         loadDefaultPharmacyPriceInterval('Изделия медицинского назначения', 1.00, 8.00, 21.00);
@@ -373,7 +368,7 @@ loadDefaultPharmacyPriceGroups 'Загрузить стандартные цен
         loadDefaultPharmacyPriceInterval('Изделия медицинского назначения', 5.00, 4.00, 6.00);
 
     loadDefaultPharmacyPriceGroup('Медицинская техника', 'Медицинская техника');
-        is366(pharmacyPriceGroup('Медицинская техника')) <- TRUE;
+        limitType(pharmacyPriceGroup('Медицинская техника')) <- PriceGroupLimitType.decree366;
         loadDefaultPharmacyPriceInterval('Медицинская техника', 0.00, 20.00, 20.00);
         loadDefaultPharmacyPriceInterval('Медицинская техника', 1000.00, 10.00, 0.00);
         loadDefaultPharmacyPriceInterval('Медицинская техника', 5000.00, 8.00, 0.00);
