@@ -72,6 +72,55 @@ overCopyBeforeDetail ABSTRACT LIST (UserInvoice);
 overCopy  ABSTRACT LIST ( EInvoiceDetail, UserInvoiceDetail);
 ignoreDetail = ABSTRACT BOOLEAN (EInvoiceDetail);
 afterCopy ABSTRACT LIST ( EInvoice, UserInvoice);
+
+skipBindOrderFromEInvoice 'Не привязывать накладную (закупка) к заказу при импорте из накладной EDI' = DATA BOOLEAN () PREREAD TABLE EDI.settings;
+
+EXTEND FORM options
+    PROPERTIES() skipBindOrderFromEInvoice
+;
+
+DESIGN options {
+    EDI {
+        MOVE PROPERTY(skipBindOrderFromEInvoice());
+    }
+}
+
+bindOrder (EInvoice ei, UserInvoice i) {
+    IF NOT skipBindOrderFromEInvoice() AND NOT countIncludeOrders(i) AND trim(orderID(ei)) != '' THEN {
+        LOCAL order = Order ();
+        order() <- GROUP LAST Order o
+            IF isPosted(o) AND supplier(o) = supplier(i) AND customer(o) = customer(i) AND customerStock(o) = customerStock(i)
+                AND number(o) = trim(orderID(ei))
+            ORDER dateTime(o), o;
+        IF NOT order() AND isSubstring(trim(orderID(ei)), '-') THEN {
+            order() <- GROUP LAST Order o
+                IF isPosted(o) AND supplier(o) = supplier(i) AND customer(o) = customer(i) AND customerStock(o) = customerStock(i)
+                    AND (CONCAT '-', series(o), number(o)) = trim(orderID(ei))
+                ORDER dateTime(o), o;
+        }
+        include(order(), i) <- TRUE;
+    }
+}
+
+bindOrderDetails (UserInvoice i) {
+    IF NOT skipBindOrderFromEInvoice() AND countIncludeOrders(i) THEN {
+        LOCAL inOrderDetail = BOOLEAN (OrderDetail);
+        LOCAL inInvoiceDetail = BOOLEAN (UserInvoiceDetail);
+        inOrderDetail(OrderDetail od) <- TRUE WHERE include(order(od), i) AND supplier(od) = supplier(i) AND customer(od) = customer(i);
+        inInvoiceDetail(UserInvoiceDetail d) <- TRUE WHERE userInvoice(d) = i AND NOT orderDetail(d);
+        LOCAL indexOrderDetail = INTEGER (OrderDetail);
+        LOCAL indexInvoiceDetail = INTEGER (UserInvoiceDetail);
+        indexOrderDetail(OrderDetail od) <- PARTITION SUM 1 IF inOrderDetail(od) ORDER quantity(od), od BY sku(od);
+        indexInvoiceDetail(UserInvoiceDetail d) <- PARTITION SUM 1 IF inInvoiceDetail(d) ORDER quantity(d), d BY sku(d);
+        // сначала по партии, затем 1-в-1 по порядковому рангу количества внутри товара, иначе к последней строке заказа по товару
+        orderDetail(UserInvoiceDetail d) <- (OVERRIDE
+            (GROUP MAX OrderDetail od IF inOrderDetail(od) AND batch(od) = batch(d)),
+            (GROUP MAX OrderDetail od IF inOrderDetail(od) AND sku(od) = sku(d) AND indexOrderDetail(od) = indexInvoiceDetail(d)),
+            (GROUP MAX OrderDetail od IF inOrderDetail(od) AND sku(od) = sku(d)))
+            WHERE inInvoiceDetail(d);
+    }
+}
+
 copyData(EInvoice ei, Invoice i)  { 
     invoice(EInvoice e) <- NULL WHERE invoice(e) == i AND NOT isCancel(e);
     invoice(ei) <- i;
@@ -85,6 +134,7 @@ copyData(EInvoice ei, Invoice i)  {
     date(i) <- deliveryNoteDate(ei);
     time(i) <- 00:00;
     overCopy(ei,i);
+    bindOrder(ei, i);
 
     FOR eInvoice(EInvoiceDetail eid) == eInvoice(i) AND NOT sku(eid) DO {
         sku(eid) <- OVERRIDE sku(lineItemBuyerID(eid)), skuGTIN(lineItemID(eid)), skuGTIN(ltrim(lineItemID(eid), '0')), sku(lineItemID(eid));
@@ -105,6 +155,7 @@ copyData(EInvoice ei, Invoice i)  {
 
         overCopy(eid,id); 
     }
+    bindOrderDetails(i);
     afterCopy(ei,i);
 }
 
