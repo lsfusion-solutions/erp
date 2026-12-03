@@ -1836,17 +1836,17 @@ EXTEND FORM currentBalanceBatchStock
 	PROPERTIES(bt) setSku 
 ;
 
-checkDateTimeSkuLedger 'Для регистра движения должна быть задана дата/время' = DATA BOOLEAN () PREREAD;
+skipCheckDateTimeSkuLedger 'Не проверять наличие даты/времени для регистра движения' = DATA BOOLEAN () PREREAD;
 EXTEND FORM options
-    PROPERTIES () checkDateTimeSkuLedger
+    PROPERTIES () skipCheckDateTimeSkuLedger
 ;
 DESIGN options {
     commons {
-        MOVE PROPERTY(checkDateTimeSkuLedger());
+        MOVE PROPERTY(skipCheckDateTimeSkuLedger());
     }
 }
 
-CONSTRAINT SET (isPosted(SkuLedger l) AND NOT dateTime(l))  AND checkDateTimeSkuLedger()
+CONSTRAINT SET (isPosted(SkuLedger l) AND NOT dateTime(l)) AND NOT skipCheckDateTimeSkuLedger()
     MESSAGE 'Для регистра движения должна быть задана дата/время';
 
 META fillBatchSeveralLines (typeDetail, nameDocumentProperty, nameStockProperty, fifoLifo, order)
