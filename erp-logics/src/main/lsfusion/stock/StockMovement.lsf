@@ -19,6 +19,10 @@ filterDateFrom (SkuLedger i) = dateTime(i) >= DATETIME(filterSkuLedgerDateFrom()
 filterSkuLedgerDateTo 'Дата по' = DATA LOCAL DATE ();
 filterDateTo (SkuLedger i) = dateTime(i) < DATETIME(sum(filterSkuLedgerDateTo(),1)) OR (i IS SkuLedger AND NOT filterSkuLedgerDateTo());
 
+// Вычисляются в ON INIT формы movementSku, чтобы для полного доступа или единственного склада платформа сворачивала ветку и не строила JOIN по accessCompany
+filterSkuLedgerAllStocks = DATA LOCAL NESTED BOOLEAN ();
+filterSkuLedgerSingleStock = DATA LOCAL NESTED Stock ();
+
 backgroundPosted 'Цвет' = ABSTRACT CASE COLOR (SkuLedger);
 backgroundPosted (SkuLedger bil) += WHEN bil IS SkuLedger AND NOT isPosted(bil) THEN RGB(255,204,204);
 
@@ -37,13 +41,20 @@ FORM movementSku 'Движение товара'
     FILTERS sku(bil) == s,            
             isCompanyStock(bil),
             filterDateFrom(bil),
-            filterDateTo(bil)
+            filterDateTo(bil),
+            IF filterSkuLedgerAllStocks() THEN bil IS SkuLedger
+                ELSE IF filterSkuLedgerSingleStock() THEN stock(bil) = filterSkuLedgerSingleStock()
+                ELSE accessCompany(currentUser(), stock(bil))
             
     FILTERGROUP posted FILTER 'Проведенные' isPosted(bil) 'F9' DEFAULT
+    FILTERGROUP dateTime FILTER 'С датой' dateTime(bil) DEFAULT
     
     EVENTS ON INIT {
         IF filterSkuLedgerInterval() THEN
             filterSkuLedgerDateFrom() <- subtract(currentDate(), filterSkuLedgerInterval()); 
+        filterSkuLedgerAllStocks() <- currentUser() IS Employee AND (NOT limitAccess(currentUser()) OR dataAccessCompany(currentUser()));
+        filterSkuLedgerSingleStock() <- (GROUP MAX Stock st1 IF accessCompany(currentUser(), st1) AND isCompany(st1))
+            IF NOT filterSkuLedgerAllStocks() AND (GROUP SUM 1 IF accessCompany(currentUser(), Stock st2) AND isCompany(st2)) = 1;
     } 
 ;
 DESIGN movementSku {
@@ -63,8 +74,6 @@ DESIGN movementSku {
     }
     MOVE TOOLBARBOX;
 }
-
-@extendFormFilterAccessStock(SkuLedger, bil, movementSku, stock, company);
 
 FORM movementSkuStock 'Движение товара по складу'
     OBJECTS s = Sku PANEL
@@ -89,6 +98,7 @@ FORM movementSkuStock 'Движение товара по складу'
             filterDateFrom(bil),
             filterDateTo(bil)         
     FILTERGROUP posted FILTER 'Проведенные' isPosted(bil) 'F9' DEFAULT                
+    FILTERGROUP dateTime FILTER 'С датой' dateTime(bil) DEFAULT
 
     EVENTS ON INIT {
         IF filterSkuLedgerInterval() THEN
@@ -202,6 +212,7 @@ FORM movementBatch 'Движение по партии'
     FILTERS cost(bil, bt) OR batch(bil)==bt,           
             isCompanyStock(bil)
     FILTERGROUP posted FILTER 'Проведенные' isPosted(bil) 'F9' DEFAULT 
+    FILTERGROUP dateTime FILTER 'С датой' dateTime(bil) DEFAULT
 ;
 FORM movementBatchStock 'Движение по партии'
     OBJECTS bt = Batch PANEL
@@ -221,6 +232,7 @@ FORM movementBatchStock 'Движение по партии'
             stock(bil)==st,
             isCompany(st)
     FILTERGROUP posted FILTER 'Проведенные' isPosted(bil) 'F9' DEFAULT             
+    FILTERGROUP dateTime FILTER 'С датой' dateTime(bil) DEFAULT
 ;
 DESIGN movementBatchStock {
     NEW topContainer{
