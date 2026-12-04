@@ -503,6 +503,21 @@ overReceiveBlrapn (EInvoiceMessage m, STRING[100] login, STRING[100] password, T
             }
         } 
     }
+
+    IF code(m) == '2570' AND isSupplier(m) AND exportedSupplier(eInvoice(m))
+        //в SOAP при наличии номера исходного сообщения сверяем его точно, чтобы старое 2570 не сбросило новую отправку;
+        //в V2 (где DocumentID задаёт сервер провайдера) и при пустом referenceDocumentId (типично для ТН-2) проверяем время с допуском 5 мин на расхождение часов
+        //(ограничение: при isCancel в V2 или при пустом referenceDocumentId позднее 2570 по оригиналу в этом окне не отличимо от 2570 по отмене)
+        AND (IF NOT useV2(provider) AND referenceDocumentId(m) AND (IF isCancel(eInvoice(m)) THEN numberSupplierCancel(eInvoice(m)) ELSE numberSupplier(eInvoice(m)))
+            THEN referenceDocumentId(m) == (IF isCancel(eInvoice(m)) THEN numberSupplierCancel(eInvoice(m)) ELSE numberSupplier(eInvoice(m)))
+            ELSE NOT dateTime(m) < sumMinutes((IF isCancel(eInvoice(m)) THEN dateSupplierCancel(eInvoice(m)) ELSE dateSupplier(eInvoice(m))), -5))
+        //для отмены прежнее 2550 от оригинала не блокирует сброс — смотрим 2550 на то же сообщение или позже текущей ошибки
+        AND NOT (GROUP SUM 1 IF code(EInvoiceMessage em) == '2550' AND isSupplier(em) AND eInvoice(em) == eInvoice(m) AND NOT kind(em) == EInvoiceMessageKind.out
+            AND (NOT isCancel(eInvoice(m)) OR referenceDocumentId(em) == referenceDocumentId(m) OR dateTime(em) >= dateTime(m)))
+        //10 ошибок — системная проблема, автоматически признак выгрузки не снимаем
+        AND NOT (GROUP SUM 1 IF code(EInvoiceMessage em) == '2570' AND isSupplier(em) AND eInvoice(em) == eInvoice(m)) > 10 THEN {
+        exportedSupplier(eInvoice(m)) <- NULL;
+    }
 }
 
 //акты
