@@ -29,6 +29,21 @@ originF2Reg(F2Reg r) +=
             AND f1Reg(p) == f1Reg(r) AND consignee(wayBill(p)) == replyConsignee(r)
         ORDER date(wayBill(p)), p;
 
+// ---- справка Б поставщика ----
+// при перемещении между собственными организациями справка Б меняется, поэтому справка Б, по которой товар получен
+// от стороннего отправителя, определяется по цепочке входящих ТТН
+
+inWayBillPosition (F2Reg r) = GROUP LAST WayBillPosition p ORDER p WHERE consigneeF2Reg(p) = r AND NOT f2Reg(p) = r;
+parent (F2Reg r) = f2Reg(inWayBillPosition(r)) IF own(shipper(inWayBillPosition(r)));
+
+level (F2Reg child, F2Reg ancestor) = RECURSION 1 IF child IS F2Reg AND ancestor = child
+    STEP 1 IF ancestor = parent($ancestor);
+
+supplierF2Reg (F2Reg r) = GROUP MAX F2Reg a IF level(r, a) AND NOT parent(a) MATERIALIZED;
+idSupplierF2Reg 'Справка Б поставщика' (F2Reg r) = id(supplierF2Reg(r));
+
+supplierWayBillPosition (F2Reg r) = inWayBillPosition(supplierF2Reg(r));
+
 CLASS WayBillReturnLedger 'Возврат непринятого (акт расхождений)' : FRegLedger;
 
 returnQuantity (WayBillPosition p) = quantity(p) (-) (OVERRIDE realQuantity(p), 0.0);

@@ -1,6 +1,6 @@
 MODULE EGAISPurchaseReturnInvoiceGestori;
 
-REQUIRE EGAISPurchaseReturnInvoice, SkuLedgerLotGestori, EGAISWayBillGestory;
+REQUIRE EGAISPurchaseReturnInvoice, SkuLedgerLotGestori, EGAISWayBillGestory, EGAISWayBillLedgerGestori;
 
 PRIORITY PurchaseReturn;
 
@@ -8,3 +8,168 @@ NAMESPACE EGAISPurchaseReturn;
 
 CONSTRAINT SETCHANGED(quantity(UserInvoiceDetail d, Lot l)) AND availableQuantity(l, customerStock(d)) < 0 AND NOT skipAvailableQuantity(l)
     MESSAGE 'Неверное количество доступного остатка марок';
+
+// ---- справки Б: склад поставщика и основание строки ----
+
+requireInvoiceDetailEGAIS 'Обязательное основание в строке накладной (закупка-возврат) с алкогольной продукцией' = DATA BOOLEAN () PREREAD TABLE EGAIS.settings;
+
+EXTEND FORM integrationData
+    PROPERTIES() requireInvoiceDetailEGAIS
+;
+
+DESIGN integrationData {
+    EGAISParams {
+        MOVE PROPERTY(requireInvoiceDetailEGAIS());
+    }
+}
+
+purchaseInvoiceDetail (F2Reg r) = GROUP MAX Purchase.InvoiceDetail pd IF EGAISPurchase.quantity(pd, supplierWayBillPosition(r));
+descriptionPurchaseInvoiceDetail 'Накладная (закупка)' (F2Reg r) = Purchase.description(purchaseInvoiceDetail(r));
+
+// справка Б получена от склада поставщика накладной
+fromSupplier (UserInvoiceDetail d, F2Reg r) = shipper(supplierWayBillPosition(r)) = client(supplierStock(d));
+// справка Б получена по накладной (закупка), указанной в основании строки
+ofInvoiceDetail (UserInvoiceDetail d, F2Reg r) = EGAISPurchase.quantity(invoiceDetail(d), supplierWayBillPosition(r));
+
+matchesSupplier (UserInvoiceDetail d, F2Reg r) = fromSupplier(d, r) AND (ofInvoiceDetail(d, r) OR NOT invoiceDetail(d));
+
+CONSTRAINT (SETCHANGED(quantity(UserInvoiceDetail d, F2Reg r)) OR CHANGED(supplierStock(d)) OR CHANGED(customerStock(d)))
+    AND quantity(d, r) AND NOT (fromSupplier(d, r) AND client(r) = client(customerStock(d)))
+    AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Справка Б не соответствует складам накладной (закупка-возврат): она должна числиться на складе покупателя и быть получена от склада поставщика';
+
+CONSTRAINT (SETCHANGED(quantity(UserInvoiceDetail d, F2Reg r)) OR CHANGED(invoiceDetail(d)))
+    AND quantity(d, r) AND invoiceDetail(d) AND NOT ofInvoiceDetail(d, r)
+    AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Справка Б не относится к накладной (закупка), указанной в основании строки накладной (закупка-возврат)';
+
+CONSTRAINT (SET(quantityF2Reg(UserInvoiceDetail d)) OR DROPPED(invoiceDetail(d)))
+    AND requireInvoiceDetailEGAIS() AND quantityF2Reg(d) AND NOT invoiceDetail(d)
+    MESSAGE 'Для связи со справкой Б в строке накладной (закупка-возврат) должно быть задано основание';
+
+CONSTRAINT (SET(isPosted(UserInvoiceDetail d)) OR DROPPED(invoiceDetail(d)) OR SETCHANGED(sku(d)))
+    AND requireInvoiceDetailEGAIS() AND isPosted(d) AND minProduct(sku(d)) AND NOT invoiceDetail(d)
+    MESSAGE 'Для строки накладной (закупка-возврат) с алкогольной продукцией должно быть задано основание';
+
+usePurchaseInvoiceDetailCustom (UserInvoiceDetail d) += WHEN quantityF2Reg(d) THEN TRUE;
+changePurchaseInvoiceDetailCustom (UserInvoiceDetail d) + {
+    MESSAGE 'Изменить основание можно только если со строкой не связаны справки Б';
+}
+
+CONSTRAINT ((CHANGED(supplierStock(UserInvoice i)) AND PREV(supplierStock(i))) OR (CHANGED(customerStock(i)) AND PREV(customerStock(i))))
+    AND (GROUP SUM 1 IF quantity(UserInvoiceDetail d, F2Reg r) AND userInvoice(d) = i)
+    MESSAGE 'Запрещено изменять склады накладной (закупка-возврат), со строками которой связаны справки Б';
+
+// ---- маркированная алкогольная продукция: количество строки и справки Б по маркам ----
+
+quantityLot (UserInvoiceDetail d, F2Reg r) = GROUP SUM quantity(d, Lot l) IF f2Reg(markCode(id(l))) = r;
+
+fillQuantityLot (UserInvoiceDetail d) {
+    quantity(d) <- quantityLot(d);
+    quantity(d, F2Reg r) <- quantityLot(d, r);
+}
+
+syncQuantityLot (UserInvoiceDetail d) = d IS UserInvoiceDetail AND lotType(sku(d)) = LotType.alcohol AND NOT hideFillQuantity(userInvoice(d));
+
+// в форме количество и справки Б меняются сразу, при изменении марок вне форм - при сохранении
+WHEN LOCAL CHANGED(quantityLot(UserInvoiceDetail d)) AND syncQuantityLot(d) DO fillQuantityLot(d);
+WHEN CHANGED(quantityLot(UserInvoiceDetail d)) AND syncQuantityLot(d) DO fillQuantityLot(d);
+
+CONSTRAINT (SET(isPosted(UserInvoiceDetail d)) OR CHANGED(quantity(d)) OR CHANGED(quantityLot(d)))
+    AND isPosted(d) AND useLot(userInvoice(d)) AND lotType(sku(d)) = LotType.alcohol
+    AND (quantity(d) OR quantityLot(d)) AND NOT quantity(d) = quantityLot(d)
+    AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Для маркированной алкогольной продукции количество по строке накладной (закупка-возврат) должно соответствовать количеству марок';
+
+hideFillQuantity (UserInvoiceDetail d, F2Reg r) += lotType(sku(d)) = LotType.alcohol AND r IS F2Reg;
+
+calcQuantitySupplier (UserInvoiceDetail d, F2Reg r) =
+    PARTITION UNGROUP PurchaseReturn.quantity LIMIT prevCurrentBalance(r)
+        IF matches(d, r) AND (matchesSupplier(d, r) OR disableEGAISDocumentConstraints()) ORDER r BY d;
+
+fillQuantity (UserInvoice i) + WHEN i IS UserInvoice THEN {
+    quantity(UserInvoiceDetail d, F2Reg r) <- NULL WHERE userInvoice(d) = i;
+    quantity(UserInvoiceDetail d, F2Reg r) <- quantityLot(d, r) WHERE userInvoice(d) = i;
+    quantity(UserInvoiceDetail d, F2Reg r) <- calcQuantitySupplier(d, r)
+        WHERE userInvoice(d) = i AND NOT quantityF2Reg(d) AND NOT lotType(sku(d)) = LotType.alcohol;
+}
+
+// ---- добавление строки по коду маркировки ----
+
+afterInputLotBarcode (UserInvoice i) + {
+    FOR Lot l = lot(lotBarcode()) AND lotType(sku(l)) = LotType.alcohol
+        AND UserInvoiceDetail d = (GROUP MAX UserInvoiceDetail dd IF userInvoice(dd) = i AND quantity(dd, l)) DO {
+        LOCAL message = STRING ();
+        IF NOT supplierStock(i) OR NOT customerStock(i) THEN
+            message() <- 'Перед добавлением кода маркировки заполните склады поставщика и покупателя накладной';
+        ELSE IF NOT disableEGAISDocumentConstraints() THEN
+            message() <- CASE
+                WHEN NOT f2Reg(markCode(id(l))) THEN 'Для кода маркировки не определена справка Б'
+                WHEN NOT fromSupplier(d, f2Reg(markCode(id(l)))) THEN 'Код маркировки получен не от склада поставщика, указанного в накладной'
+                WHEN requireInvoiceDetailEGAIS() AND NOT purchaseInvoiceDetail(f2Reg(markCode(id(l))))
+                    THEN 'Для кода маркировки не найдена накладная (закупка), по которой он получен от поставщика';
+
+        IF message() THEN {
+            quantity(d, l) <- NULL;
+            IF NOT quantityLot(d) AND NOT PREV(d IS UserInvoiceDetail) THEN
+                DELETE d;
+            MESSAGE message();
+        } ELSE FOR requireInvoiceDetailEGAIS() AND Purchase.InvoiceDetail pd = purchaseInvoiceDetail(f2Reg(markCode(id(l))))
+            AND NOT invoiceDetail(d) = pd DO {
+            IF NOT invoiceDetail(d) AND quantityLot(d) = count(l) THEN
+                invoiceDetail(d) <- pd;
+            ELSE {
+                quantity(d, l) <- NULL;
+                FOR UserInvoiceDetail nd = (GROUP MAX UserInvoiceDetail dd IF userInvoice(dd) = i AND invoiceDetail(dd) = pd) DO {
+                    quantity(nd, l) <- 1.0;
+                    SEEK userInvoice.d = nd;
+                } ELSE NEW nd = UserInvoiceDetail {
+                    userInvoice(nd) <- i;
+                    sku(nd) <- sku(l);
+                    invoiceDetail(nd) <- pd;
+                    quantity(nd, l) <- 1.0;
+                    SEEK userInvoice.d = nd;
+                }
+            }
+        }
+    }
+}
+
+// ---- форма «Марки» ----
+
+unlinkLot 'Отвязать от документа' (UserInvoiceDetail d, Lot l) {
+    quantity(d, l) <- NULL;
+} TOOLBAR;
+
+FORM dialogUserInvoiceDetailLots 'Марки'
+    OBJECTS ed = UserInvoiceDetail PANEL
+
+    OBJECTS led = Lot
+    PROPERTIES(led) READONLY id BACKGROUND backgroundLot(led), count
+    PROPERTIES(ed, led) unlinkLot SHOWIF NOT hideFillQuantity(userInvoice(ed))
+    FILTERS quantity(ed, led)
+;
+
+showLinkedLots 'Марки' (UserInvoiceDetail d) {
+    SHOW dialogUserInvoiceDetailLots OBJECTS ed = d;
+}
+
+hideShowLots (UserInvoiceDetail d) += d IS UserInvoiceDetail;
+
+// в накладной (закупка-возврат) марки открепляются только в форме «Марки»
+hideRemoveLot = DATA LOCAL NESTED BOOLEAN ();
+
+DESIGN dialogOutLots {
+    PROPERTY(removeLot(l)) { showIf = NOT hideRemoveLot(); }
+}
+
+EXTEND FORM userInvoice
+    PROPERTIES(d) showLinkedLots SHOWIF useLot(i) TOOLBAR
+    PROPERTIES(ed) showLinkedLots TOOLBAR
+    PROPERTIES(re) READONLY bottlingDate, idSupplierF2Reg, descriptionPurchaseInvoiceDetail
+    FILTERS matchesSupplier(ed, re) OR quantity(ed, re) OR disableEGAISDocumentConstraints()
+
+    EVENTS ON INIT {
+        hideRemoveLot() <- TRUE;
+    }
+;
