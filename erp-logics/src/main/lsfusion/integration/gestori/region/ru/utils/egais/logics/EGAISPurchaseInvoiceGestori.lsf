@@ -162,3 +162,10 @@ CONSTRAINT (SETCHANGED(shipmentQuantity(SalePurchaseInvoice.PurchaseInvoiceDetai
 CONSTRAINT DROPPED(d IS SalePurchaseInvoice.PurchaseInvoiceDetail)
     AND lockedTTNGestori(PREV(invoice[SalePurchaseInvoice.PurchaseInvoiceDetail](d)))
     MESSAGE 'Запрещено удалять строки накладной (закупка) после отправки ЕГАИС ТТН';
+
+// ---- дата накладной при проведении и отправке в ЕГАИС ----
+overCheckProcess(Invoice i) += 'Отправка в ЕГАИС возможна только для накладной с датой в текущем квартале'
+    IF i IS Invoice AND NOT inCurrentQuarter(date(i)) AND NOT disableEGAISDocumentConstraints();
+
+CONSTRAINT SET(isPosted(Invoice i)) AND countProductDetails(i) AND NOT inCurrentQuarter(date(i)) AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Накладная (закупка) с алкогольной продукцией проводится только с датой в текущем квартале';

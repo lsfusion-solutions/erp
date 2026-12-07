@@ -24,3 +24,11 @@ hideFillQuantity(UserInvoiceDetail d, F2Reg r) += hideFillQuantity(userInvoice(d
 DESIGN userInvoice {
     importTSD { showIf = disableEGAISDocumentConstraints() OR NOT activeWayBillAct(wayBill(invoice(d))); }
 }
+
+// ---- дата накладной при проведении и отправке в ЕГАИС ----
+overCheckProcess(Shipment s) += 'Отправка в ЕГАИС возможна только текущей датой'
+    IF s IS Shipment AND NOT date(s) = currentDate() AND NOT disableEGAISDocumentConstraints();
+
+CONSTRAINT SET(isPosted(Invoice i)) AND (GROUP SUM 1 IF invoice(InvoiceDetail d) = i AND minProduct(sku(d)))
+    AND NOT date(i) = currentDate() AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Накладная (закупка-возврат) с алкогольной продукцией проводится только текущей датой';

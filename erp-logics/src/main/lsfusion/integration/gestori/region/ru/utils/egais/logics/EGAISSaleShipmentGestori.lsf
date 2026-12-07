@@ -60,6 +60,9 @@ overCheckProcess(Shipment s) += 'Количество в позиции по с�
 overCheckProcess(Shipment s) += 'Срок годности товара истек'
     IF [GROUP SUM 1 IF expiryDate(ShipmentDetail d) < currentDate() BY shipment(d)](s);
 
+overCheckProcess(Shipment s) += 'Отправка в ЕГАИС возможна только текущей датой'
+    IF s IS Shipment AND NOT date(s) = currentDate() AND NOT disableEGAISDocumentConstraints();
+
 overCheckProcess(Shipment s) += 'Не задан водитель ТС'
     IF s IS Shipment AND NOT nameDriverTrip(s);
 
@@ -128,6 +131,7 @@ EXTEND FORM invoices
 
 // ---- проверки отправки в ЕГАИС при проведении ----
 checkProcess 'Проверка отправки в ЕГАИС' (Invoice i) = OVERRIDE
+    'Накладная (продажа) с алкогольной продукцией проводится только текущей датой' IF i IS Invoice AND NOT date(i) = currentDate(),
     'Не по всем строкам накладной выбраны справки Б в ЕГАИС' IF (GROUP SUM 1 IF shipment(ShipmentDetail d) = invoiceShipment(i) AND minProduct(sku(d)) AND NOT quantity(d) = quantityF2Reg(d)),
     overCheckProcess(invoiceShipment(i));
 

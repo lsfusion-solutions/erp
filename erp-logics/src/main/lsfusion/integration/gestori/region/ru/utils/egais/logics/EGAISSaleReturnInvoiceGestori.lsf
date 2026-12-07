@@ -21,3 +21,11 @@ disableChangeWayBill(UserInvoice i) += TRUE IF NOT disableEGAISDocumentConstrain
 DESIGN userInvoice {
     importTSD { showIf = disableEGAISDocumentConstraints() OR NOT activeWayBillAct(wayBill(invoice(d))); }
 }
+
+// ---- дата накладной при проведении и отправке в ЕГАИС ----
+EGAISSaleReturn.overCheckProcess(Invoice i) += 'Отправка в ЕГАИС возможна только для накладной с датой в текущем квартале'
+    IF i IS Invoice AND NOT inCurrentQuarter(date(i)) AND NOT disableEGAISDocumentConstraints();
+
+CONSTRAINT SET(isPosted(Invoice i)) AND (GROUP SUM 1 IF invoice(InvoiceDetail d) = i AND minProduct(sku(d)))
+    AND NOT inCurrentQuarter(date(i)) AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Накладная (продажа-возврат) с алкогольной продукцией проводится только с датой в текущем квартале';
