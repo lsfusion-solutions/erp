@@ -1,6 +1,6 @@
 MODULE EGAISSaleInvoiceGestori;
 
-REQUIRE EGAISSaleInvoice, SkuLedgerLotGestori;
+REQUIRE EGAISSaleInvoice, SkuLedgerLotGestori, EGAISFRegLedgerGestori;
 
 NAMESPACE EGAISSale;
 
@@ -60,3 +60,26 @@ backgroundQuantity (UserInvoiceDetail d, F2Reg r) = RGB(255,212,212)
 DESIGN userInvoice {
     PROPERTY(quantity(ed, re)) { background = backgroundQuantity(ed, re); }
 }
+
+EXTEND FORM userInvoice
+    PROPERTIES(re) READONLY bottlingDate
+;
+
+// ---- виды продукции в одной накладной ----
+forbidMixProductKinds 'Запретить в одной накладной (продажа) одновременно маркированную алкогольную, немаркированную алкогольную и прочую продукцию' = DATA BOOLEAN () PREREAD TABLE EGAIS.settings;
+EXTEND FORM integrationData
+    PROPERTIES() forbidMixProductKinds
+;
+
+DESIGN integrationData {
+    EGAISParams {
+        MOVE PROPERTY(forbidMixProductKinds());
+    }
+}
+
+// 1 - маркированная алкогольная, 2 - немаркированная алкогольная, 3 - прочая
+productKind (UserInvoiceDetail d) = (IF minProduct(sku(d)) THEN (IF lotType(sku(d)) = LotType.alcohol THEN 1 ELSE 2) ELSE 3) IF sku(d);
+countProductKinds (UserInvoice i) = GROUP SUM 1 IF [GROUP SUM 1 BY userInvoice(UserInvoiceDetail d), productKind(d)](i, INTEGER k);
+
+CONSTRAINT SETCHANGED(countProductKinds(UserInvoice i)) AND countProductKinds(i) > 1 AND forbidMixProductKinds()
+    MESSAGE 'В одной накладной (продажа) запрещено одновременно указывать маркированную алкогольную, немаркированную алкогольную и прочую продукцию';

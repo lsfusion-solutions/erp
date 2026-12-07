@@ -111,3 +111,26 @@ EXTEND FORM invoices
 DESIGN invoices {
     PROPERTY(cancelEGAIS) { caption = 'Отправить в ЕГАИС акт отказа от ТТН';}
 }
+
+// ---- список накладных ----
+statusEGAIS 'Статус ЕГАИС' (Invoice i) = status(wayBill(i));
+nameStatusEGAIS 'Статус ЕГАИС' (Invoice i) = name(statusEGAIS(i)) CHARWIDTH 50;
+
+countProductDetails 'Кол-во строк алкогольной продукции' (Invoice i) =
+    GROUP SUM 1 IF minProduct(sku(InvoiceDetail d)) BY invoice(d);
+
+EXTEND FORM invoices
+    PROPERTIES(i) READONLY nameStatusEGAIS
+
+    FILTERGROUP egais
+        FILTER 'С алкогольной продукцией' countProductDetails(i)
+;
+
+// ---- проверки отправки в ЕГАИС при проведении ----
+checkProcess 'Проверка отправки в ЕГАИС' (Invoice i) = OVERRIDE
+    'Не по всем строкам накладной выбраны справки Б в ЕГАИС' IF (GROUP SUM 1 IF shipment(ShipmentDetail d) = invoiceShipment(i) AND minProduct(sku(d)) AND NOT quantity(d) = quantityF2Reg(d)),
+    overCheckProcess(invoiceShipment(i));
+
+CONSTRAINT SET(isPosted(Invoice i)) AND countProductDetails(i) AND checkProcess(i) AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Накладная (продажа) с алкогольной продукцией не прошла проверки отправки в ЕГАИС'
+    PROPERTIES checkProcess(i);
