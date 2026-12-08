@@ -332,6 +332,10 @@ META defineSkuLedgerBalanceProperties(postfix, caption)
     balanceB 'Остаток на начало дня'###caption (Sku sku, Stock stock, DATE date) = currentBalance(sku, stock)
                                                                       (-) (GROUP
                                                                                  SUM signedQuantity (sku, stock, DATE dateIn) IF dateIn >= date) CHARWIDTH 7;
+    // dateFrom — нижняя граница для индекса по дате; при date < dateFrom или dateFrom IS NULL возвращает NULL
+    // ветки ELSE нет намеренно: fallback на balanceB(sku, stock, date) добавляет в SQL безусловный скан всей истории
+    balanceB 'Остаток на начало дня'###caption (Sku sku, Stock stock, DATE date, DATE dateFrom) =
+        (currentBalance(sku, stock) (-) (GROUP SUM signedQuantity(sku, stock, DATE dateIn) IF dateIn >= date AND dateIn >= dateFrom)) IF date >= dateFrom CHARWIDTH 7;
 
     // с учетом текущей даты/времени
     balanceA 'Остаток на конец дня'###caption (Sku sku, Stock stock, DATE date) = currentBalance(sku, stock)
