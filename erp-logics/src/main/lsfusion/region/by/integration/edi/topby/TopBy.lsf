@@ -15,7 +15,17 @@ EDIProvider(STRING[100] p) += WHEN p == 'TopBy' THEN EDIProvider.topBy;
 CLASS TopByProfile 'Профиль СТТ' : SoapProfile;
 host 'Хост' = DATA STRING[100] (TopByProfile);
 port 'Порт' = DATA INTEGER (TopByProfile);
-url(TopByProfile p) += 'http://' + host(p) + ':' + port(p) + '/DmcService';
+defaultUrl (TopByProfile p) = 'http://' + host(p) + ':' + port(p) + '/DmcService';
+useDataUrl 'Задать адрес сервиса вручную' = DATA BOOLEAN (TopByProfile);
+dataUrl 'Адрес сервиса (вручную)' = DATA STRING[250] (TopByProfile);
+url(TopByProfile p) += OVERRIDE (dataUrl(p) IF useDataUrl(p)), defaultUrl(p);
+
+WHEN LOCAL SET(useDataUrl(TopByProfile p)) AND NOT dataUrl(p) DO
+    dataUrl(p) <- defaultUrl(p);
+
+changeUrl (TopByProfile p) {
+    INPUT s = STRING[250] DO dataUrl(p) <- s;
+}
 
 profileTopBy = DATA TopByProfile (LegalEntity);
 loginProfileTopBy 'Профиль СТТ' (LegalEntity l) = login(profileTopBy(l));
@@ -25,7 +35,7 @@ topByProfile (STRING[100] login) = GROUP MIN TopByProfile p IF p IS TopByProfile
 
 FORM topByProfile 'Профиль СТТ'
     OBJECTS p = TopByProfile PANEL
-    PROPERTIES (p) login, password, host, port, confirmOnReceive, url READONLY
+    PROPERTIES (p) login, password, host, port, confirmOnReceive, useDataUrl, url ON CHANGE changeUrl(p) READONLYIF NOT useDataUrl(p)
 
     EDIT TopByProfile OBJECT p
 ;
