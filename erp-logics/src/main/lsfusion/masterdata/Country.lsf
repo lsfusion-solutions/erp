@@ -123,15 +123,21 @@ fillDaysOff 'Заполнить выходные дни' (Country country, YEAR 
             isDayOff(country, date) <- isWeekend(extractDOWNumber(date));
         }
         IF calendarificApiKey() THEN {
-            LOCAL response = FILE();
-            EXTERNAL HTTP GET 'https://calendarific.com/api/v2/holidays?&api_key=' + calendarificApiKey() + '&country=' + sid(country) + '&year=' + STRING(year) TO response;
-            IMPORT calendarific FROM response();
+            IF NOT sidOrigin2(country) THEN
+                MESSAGE 'У страны не задан код 2 знака: праздники из Calendarific не загружены';
+            ELSE {
+                LOCAL response = FILE();
+                EXTERNAL HTTP GET 'https://calendarific.com/api/v2/holidays?&api_key=' + calendarificApiKey() + '&country=' + sidOrigin2(country) + '&year=' + STRING(year) TO response;
+                IMPORT calendarific FROM response();
+                IF NOT (GROUP SUM 1 IF imported(INTEGER i)) THEN
+                    MESSAGE 'Calendarific не вернул праздников для страны ' + sidOrigin2(country) + ' за ' + STRING(year) + ' год';
 
-            FOR primary_type(INTEGER i) == 'National Holiday' DO {
-                isDayOff(country, DATE(iso(i))) <- TRUE;
-            }
-            FOR primary_type(INTEGER i) == 'Working day on weekend' DO {
-                isDayOff(country, DATE(iso(i))) <- NULL;
+                FOR primary_type(INTEGER i) == 'National Holiday' DO {
+                    isDayOff(country, DATE(iso(i))) <- TRUE;
+                }
+                FOR primary_type(INTEGER i) == 'Working day on weekend' DO {
+                    isDayOff(country, DATE(iso(i))) <- NULL;
+                }
             }
         }
         apply();
