@@ -1,0 +1,60 @@
+MODULE EGAISWayBillMarkCheckGestori;
+
+REQUIRE EGAISWayBillExchangeGestori, EGAISWayBillActExchange, EGAISStockGestori, EGAISInDocGestori;
+
+NAMESPACE EGAIS;
+
+markCheckLog 'Повторные коды маркировки' = DATA TEXT (InDoc);
+
+// Код маркировки, уже полученный по ТТН от внешней организации, повторно от внешней организации не загружается
+beforeProcessWayBill (InDoc d) + {
+    LOCAL message = TEXT ();
+
+    IF NOT wayBill(client(shipperClientRegId()), (CONCAT '/', identity(), NUMBER(), date()))
+        AND NOT (GROUP SUM 1 IF client(Stock s) = client(shipperClientRegId()) AND isCompany(s)) THEN {
+
+        LOCAL received = WayBill (INTEGER);
+        received(INTEGER i) <- (GROUP LAST wayBill(wayBillPosition(WayBillMark m)) ORDER m
+            WHERE markCode(m) = markCode(amc(i))
+                AND NOT canceled(m)
+                AND NOT (GROUP SUM 1 IF client(Stock ss) = shipper(m) AND isCompany(ss))
+                AND NOT (activeWayBillAct(wayBill(wayBillPosition(m))) AND isAccept(wayBill(wayBillPosition(m))) = 'Differences' AND NOT accepted(m)))
+            WHERE amc(i);
+
+        IF (GROUP SUM 1 IF received(INTEGER i)) THEN {
+            LOCAL count = INTEGER (WayBill);
+            count(WayBill w) <- GROUP SUM 1 IF received(INTEGER i) = w;
+
+            message() <- CONCAT '\n',
+                (CONCAT ' ', 'ТТН', NUMBER(), 'от ' + toDateDDMMYY(date()), 'не загружена: коды маркировки уже получены по ТТН от внешних организаций'),
+                (GROUP CONCAT (CONCAT ' ', numberDate(WayBill w), shortNameShipper(w), '- кодов: ' + count(w)) IF count(w), '\n' ORDER date(w), w),
+                'Коды маркировки:',
+                (GROUP CONCAT amc(INTEGER i) IF received(i), '\n' ORDER i);
+        }
+    }
+
+    IF message() AND NOT markCheckLog(d) = message() THEN
+        logToFile('egais', message());
+
+    markCheckLog(d) <- message();
+    skipProcessWayBill() <- TRUE IF message();
+}
+
+EXTEND FORM inDocs
+    PROPERTIES(d) READONLY PANEL markCheckLog
+
+    EXTEND FILTERGROUP filterProcessed
+        FILTER 'Повторные коды маркировки' markCheckLog(d)
+;
+
+DESIGN inDocs {
+    tabbedPane {
+        NEW markCheck {
+            caption = 'Повторные коды маркировки';
+            showIf = markCheckLog(d);
+            fill = 1;
+            height = 1;
+            MOVE PROPERTY(markCheckLog(d)) { caption = ''; autoSize = TRUE; captionVertical = TRUE; }
+        }
+    }
+}

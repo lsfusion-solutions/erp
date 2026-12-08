@@ -166,11 +166,20 @@ DESIGN integrationData { EGAISParams { MOVE PROPERTY(skipOutLedgerWaybill()); } 
 
 overProcess ABSTRACT LIST(InDoc, WayBill);
 
+skipProcessWayBill = DATA LOCAL BOOLEAN ();
+beforeProcessWayBill ABSTRACT LIST (InDoc);
+
 process (InDoc d) + {
     IF docType(d) = DocType.WayBill_v3 OR docType(d) = DocType.WayBill_v4 THEN {
         NEWSESSION {
             stringToFile(replace(document(d), 'WayBill_v3', 'WayBill_v4'));
             IMPORT inWayBill_v4 XML FROM resultFile();
+            
+            beforeProcessWayBill(d);
+            IF skipProcessWayBill() THEN {
+                APPLY;
+                RETURN;
+            }
             
             IF (identity() OR NUMBER() OR date()) THEN {
                 IF NOT wayBill(client(shipperClientRegId()), (CONCAT '/', identity(), NUMBER(), date())) THEN {
