@@ -29,7 +29,6 @@ import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.*;
 
-import static org.apache.commons.lang.StringUtils.trim;
 
 public class SynchronizeLoyaItemGroupLoyaAction extends LoyaAction {
     private final ClassPropertyInterface itemGroupLoyaInterface;

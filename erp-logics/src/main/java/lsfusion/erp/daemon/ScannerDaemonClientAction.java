@@ -6,7 +6,7 @@ import lsfusion.base.com.SerialPortHandler;
 import lsfusion.base.com.SerialPortHandler2;
 import lsfusion.interop.action.ClientAction;
 import lsfusion.interop.action.ClientActionDispatcher;
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import purejavacomm.SerialPortEvent;
 
 import java.io.InputStream;

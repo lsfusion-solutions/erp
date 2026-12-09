@@ -32,7 +32,6 @@ import java.sql.SQLException;
 import java.util.*;
 
 import static lsfusion.base.BaseUtils.trimToEmpty;
-import static org.apache.commons.lang.StringUtils.trim;
 
 public class SynchronizeLoyaAction extends LoyaAction {
     String failCaption = "Loya: Ошибка при синхронизации";
