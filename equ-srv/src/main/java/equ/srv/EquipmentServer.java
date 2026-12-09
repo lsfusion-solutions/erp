@@ -1730,17 +1730,22 @@ public class EquipmentServer extends RmiServer implements EquipmentServerInterfa
 
         //todo: refactor old usages of zReportExtraFields (sumCashEnd, sumProtectedEnd, sumBack, externalSum, beginShift, endShift)
         // to processZReportExtraFields
+        //the Z report and receipt fields come with every receipt detail, so each field is added once for a Z report or a receipt
         JSONObject zReportExtraFields = new JSONObject();
+        Map<String, Set<String>> addedZReportExtraFields = new HashMap<>();
         for (int i = start; i < finish; i++) {
             SalesInfo sale = data.get(i);
-            if(sale.zReportExtraFields != null) {
+            if(sale.zReportExtraFields != null && !sale.zReportExtraFields.isEmpty()) {
+                String idZReport = getIdZReport(sale, options);
                 for(Map.Entry<String, Object> zReportExtraField : sale.zReportExtraFields.entrySet()) {
+                    if(!addedZReportExtraFields.computeIfAbsent(zReportExtraField.getKey(), k -> new HashSet<>()).add(idZReport))
+                        continue;
                     JSONArray dataArray = zReportExtraFields.optJSONArray(zReportExtraField.getKey());
                     if(dataArray == null) {
                         dataArray = new JSONArray();
                     }
                     JSONObject fieldReceipt = new JSONObject();
-                    fieldReceipt.put("id", getIdZReport(sale, options));
+                    fieldReceipt.put("id", idZReport);
                     fieldReceipt.put("value", zReportExtraField.getValue());
                     dataArray.put(fieldReceipt);
 
@@ -1750,16 +1755,20 @@ public class EquipmentServer extends RmiServer implements EquipmentServerInterfa
         }
 
         JSONObject receiptExtraFields = new JSONObject();
+        Map<String, Set<String>> addedReceiptExtraFields = new HashMap<>();
         for (int i = start; i < finish; i++) {
             SalesInfo sale = data.get(i);
-            if(sale.receiptExtraFields != null) {
+            if(sale.receiptExtraFields != null && !sale.receiptExtraFields.isEmpty()) {
+                String idReceipt = getIdReceipt(sale, options);
                 for(Map.Entry<String, Object> receiptExtraField : sale.receiptExtraFields.entrySet()) {
+                    if(!addedReceiptExtraFields.computeIfAbsent(receiptExtraField.getKey(), k -> new HashSet<>()).add(idReceipt))
+                        continue;
                     JSONArray dataArray = receiptExtraFields.optJSONArray(receiptExtraField.getKey());
                     if(dataArray == null) {
                         dataArray = new JSONArray();
                     }
                     JSONObject fieldReceipt = new JSONObject();
-                    fieldReceipt.put("id", getIdReceipt(sale, options));
+                    fieldReceipt.put("id", idReceipt);
                     fieldReceipt.put("value", receiptExtraField.getValue());
                     dataArray.put(fieldReceipt);
 
