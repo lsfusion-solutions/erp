@@ -167,6 +167,9 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                             }
 
                             //items
+                            Map<Integer, String> countriesMap = new LinkedHashMap<>();
+                            Map<String, String> suppliersMap = new LinkedHashMap<>();
+                            Map<String, String> tmcSuppliersMap = new LinkedHashMap<>();
                             if (useBarcodeAsId && !useBarcodeAsIdSpecialMode) {
                                 for (CashRegisterItem item : transaction.itemsList) {
                                     if (!skipItem(item, medicineMode)) {
@@ -175,6 +178,7 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                                         String inventItem = getAddInventItemJSON(transaction, batchItems, item.idBarcode, items, appendBarcode, doubleBarcodes, medicineMode, medicineModeNewScheme, russian, item.idBarcode);
                                         if (inventItem != null) {
                                             writer.write(inventItem + "\n---\n");
+                                            collectCountryAndSupplier(item, item.idBarcode, countriesMap, suppliersMap, tmcSuppliersMap);
                                         } else {
                                             processTransactionLogger.error(logPrefix + "NO UOM! inventItem record not created for barcode " + item.idBarcode);
                                         }
@@ -199,6 +203,7 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                                     String inventItem = getAddInventItemJSON(transaction, batchItems, mainBarcode, barcodeEntry.getValue(), appendBarcode, doubleBarcodes, medicineMode, medicineModeNewScheme, russian, idItem);
                                     if (inventItem != null) {
                                         writer.write(inventItem + "\n---\n");
+                                        collectCountryAndSupplier(item, idItem, countriesMap, suppliersMap, tmcSuppliersMap);
                                     } else {
                                         //сейчас inventItem == null только при отсутствии UOM
                                         processTransactionLogger.error(logPrefix + "NO UOM! inventItem record not created for barcode " + mainBarcode);
@@ -248,6 +253,25 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                                         usedUOMs.add(item.idUOM);
                                     }
                                 }
+                            }
+
+                            //countries
+                            for (Map.Entry<Integer, String> countryEntry : countriesMap.entrySet()) {
+                                String country = getAddCountryJSON(countryEntry.getKey(), countryEntry.getValue());
+                                if (country != null)
+                                    writer.write(country + "\n---\n");
+                            }
+
+                            //suppliers
+                            for (Map.Entry<String, String> supplierEntry : suppliersMap.entrySet()) {
+                                String supplier = getAddSupplierJSON(supplierEntry.getKey(), supplierEntry.getValue());
+                                if (supplier != null)
+                                    writer.write(supplier + "\n---\n");
+                            }
+
+                            //tmc suppliers
+                            for (String tmcSupplier : tmcSuppliersMap.values()) {
+                                writer.write(tmcSupplier + "\n---\n");
                             }
 
                             //scale items
@@ -604,6 +628,11 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                 if (defaultQuantity != null) {
                     inventObject.put("defaultquantity", defaultQuantity);
                 }
+
+                Integer manufacturerCountryCode = getManufacturerCountryCode(infoJSON);
+                if (manufacturerCountryCode != null) {
+                    inventObject.put("manufacturercountrycode", manufacturerCountryCode);
+                }
             }
 
             if(ntin != null) {
@@ -791,6 +820,106 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
             rootObject.put("command", "addCountry");
             return rootObject.toString();
         } else return null;
+    }
+
+    private Integer getManufacturerCountryCode(JSONObject infoJSON) {
+        if (infoJSON != null) {
+            JSONObject countryObj = infoJSON.optJSONObject("manufacturercountry");
+            if (countryObj != null && !countryObj.isNull("code")) {
+                int code = countryObj.optInt("code", Integer.MIN_VALUE);
+                if (code != Integer.MIN_VALUE) {
+                    return code;
+                }
+            }
+            if (!infoJSON.isNull("manufacturercountrycode")) {
+                int code = infoJSON.optInt("manufacturercountrycode", Integer.MIN_VALUE);
+                if (code != Integer.MIN_VALUE) {
+                    return code;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void collectCountryAndSupplier(CashRegisterItem item, String idItem,
+                                           Map<Integer, String> countriesMap,
+                                           Map<String, String> suppliersMap,
+                                           Map<String, String> tmcSuppliersMap) throws JSONException {
+        JSONObject infoJSON = getExtInfo(item.info);
+        if (infoJSON != null) {
+            JSONObject countryObj = infoJSON.optJSONObject("manufacturercountry");
+            if (countryObj != null && !countryObj.isNull("code")) {
+                int countryCode = countryObj.optInt("code", Integer.MIN_VALUE);
+                String countryName = trimToNull(countryObj.optString("name"));
+                if (countryCode != Integer.MIN_VALUE && countryName != null) {
+                    countriesMap.putIfAbsent(countryCode, countryName);
+                }
+            }
+
+            JSONObject supplierObj = infoJSON.optJSONObject("supplier");
+            if (supplierObj != null) {
+                String supplierCode = trimToNull(supplierObj.optString("code"));
+                if (supplierCode != null) {
+                    String supplierName = trimToNull(supplierObj.optString("name"));
+                    if (supplierName != null) {
+                        suppliersMap.putIfAbsent(supplierCode, supplierName);
+                    }
+                    Integer agentPaymentObject = null;
+                    if (!supplierObj.isNull("agentpaymentobject")) {
+                        int apo = supplierObj.optInt("agentpaymentobject", Integer.MIN_VALUE);
+                        if (apo != Integer.MIN_VALUE) {
+                            agentPaymentObject = apo;
+                        }
+                    }
+                    String tmcSupplier = getAddTmcSupplierJSON(idItem, supplierCode, agentPaymentObject);
+                    if (tmcSupplier != null) {
+                        tmcSuppliersMap.putIfAbsent(idItem, tmcSupplier);
+                    }
+                }
+            }
+        }
+    }
+
+    private String getAddCountryJSON(Integer code, String name) throws JSONException {
+        if (code != null && name != null) {
+            JSONObject rootObject = new JSONObject();
+            JSONObject countryObject = new JSONObject();
+            rootObject.put("country", countryObject);
+            countryObject.put("code", code);
+            countryObject.put("name", name);
+            rootObject.put("command", "addCountry");
+            return rootObject.toString();
+        }
+        return null;
+    }
+
+    private String getAddSupplierJSON(String code, String name) throws JSONException {
+        if (code != null && name != null) {
+            JSONObject rootObject = new JSONObject();
+            JSONObject supplierObject = new JSONObject();
+            rootObject.put("supplier", supplierObject);
+            supplierObject.put("code", code);
+            supplierObject.put("name", name);
+            rootObject.put("command", "addSupplier");
+            return rootObject.toString();
+        }
+        return null;
+    }
+
+    private String getAddTmcSupplierJSON(String idItem, String supplierCode, Integer agentPaymentObject) throws JSONException {
+        if (idItem != null && supplierCode != null) {
+            JSONObject rootObject = new JSONObject();
+            JSONObject tmcSupplierObject = new JSONObject();
+            rootObject.put("tmcsupplier", tmcSupplierObject);
+            tmcSupplierObject.put("tmccode", idItem);
+            tmcSupplierObject.put("suppliercode", supplierCode);
+            if (agentPaymentObject != null) {
+                tmcSupplierObject.put("agentpaymentobject", agentPaymentObject);
+            }
+            rootObject.put("command", "addTmcSupplier");
+            return rootObject.toString();
+        }
+        return null;
     }
 
     private String getAddMedicineJSON(CashRegisterItem item, CashRegisterItemBatch batch, boolean appendBarcode, boolean medicineModeNewScheme) throws JSONException {
