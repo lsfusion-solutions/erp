@@ -98,7 +98,7 @@ addDayOff 'Добавить выходной день'(Country country)  {
 	        apply();
 	    }
 	}
-}
+} TOOLBAR;
 
 GROUP response;
 GROUP date;
@@ -116,7 +116,20 @@ FORM calendarific
 ;
 
 calendarificApiKey 'Calendarific Api Key' = DATA STRING() ECHO;
+
+EXTEND FORM options    
+    PROPERTIES calendarificApiKey()
+;
+
+DESIGN options {
+    commons {
+        MOVE PROPERTY (calendarificApiKey());
+    }
+}
+
 isWeekend(INTEGER dow) = dow == 6 OR dow == 0;
+extraCalendarificAction ABSTRACT (Country, YEAR);
+
 fillDaysOff 'Заполнить выходные дни' (Country country, YEAR year) {
     NEWSESSION {
         FOR iterate(DATE date, DATE(STRING(year) + '-01-01'), DATE(STRING(year) + '-12-31')) DO {
@@ -138,6 +151,7 @@ fillDaysOff 'Заполнить выходные дни' (Country country, YEAR 
                 FOR primary_type(INTEGER i) == 'Working day on weekend' DO {
                     isDayOff(country, DATE(iso(i))) <- NULL;
                 }
+                extraCalendarificAction(country, year);
             }
         }
         apply();
@@ -150,8 +164,6 @@ FORM daysOffForm 'Выходные дни' // logics.days.off
     PROPERTIES(country) READONLY nameOrigin, sid, sidOrigin2, sidOrigin3, nameCurrency, resident
     PROPERTIES VALUE(day), isDayOff(country, day)
     FILTERS isDayOff(country, day), extractYear(day) == year
-    
-    PROPERTIES calendarificApiKey() DRAW year
 ;
 
 NAVIGATOR {
