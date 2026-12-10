@@ -80,10 +80,6 @@ layoutLegendTitle (PlotlyLayout c) = JSON FROM text = layoutLegendTitleText(c), 
 layoutLegendOrientation 'Ориентация' = DATA ChartOrientation (PlotlyLayout);
 nameLayoutLegendOrientation 'Ориентация' (PlotlyLayout c) = name(layoutLegendOrientation(c));
 
-legend (PlotlyLayout c) = JSON FROM
-    orientation = value(layoutLegendOrientation(c)),
-    title = layoutLegendTitle(c);
-
 // layout -> margin
 layoutMarginBottom 'Низ' = DATA INTEGER (PlotlyLayout);
 layoutMarginLeft 'Лево' = DATA INTEGER (PlotlyLayout);
@@ -94,29 +90,51 @@ layoutMargin (PlotlyLayout c) = JSON FROM b = layoutMarginBottom(c), l = layoutM
 
 // layout
 layoutHideLegend 'Скрыть легенду' = DATA BOOLEAN (PlotlyLayout);
-layoutShowLegend (PlotlyLayout c) = IF layoutHideLegend(c) THEN TFALSE ELSE TTRUE;
 
 layoutShowNote 'Отображать на плитке' = DATA BOOLEAN (PlotlyLayout);
 hasNote (PlotlyLayout c) = note(c) AND layoutShowNote(c);
 
-annotation (PlotlyLayout c, INTEGER i) = JSON FROM
-    text = STRING[1000](note(c)) IF i = 1 AND hasNote(c),
-        
-    // координаты относительно области диаграммы    
-    xref = 'paper' IF i = 1 AND hasNote(c), 
-    yref = 'paper' IF i = 1 AND hasNote(c),         
-    x = 0.0 IF i = 1 AND hasNote(c),
-    y = 0.0 IF i = 1 AND hasNote(c),
-        
-    // левый нижний угол    
-    xanchor = 'left' IF i = 1 AND hasNote(c),
-    yanchor = 'bottom' IF i = 1 AND hasNote(c),
-        
-    showarrow = TFALSE IF i = 1 AND hasNote(c),
-    bgcolor = 'rgba(255,255,255,0.85)' IF i = 1 AND hasNote(c),
-    borderpad = 2 IF i = 1 AND hasNote(c);
+layoutShowLegend (PlotlyLayout c) = IF layoutHideLegend(c) AND NOT hasNote(c) THEN TFALSE ELSE TTRUE;
 
-annotations (PlotlyLayout c) = JSON FROM value = annotation(c, INTEGER i);
+// вертикальная легенда при отображённом примечании прижимается кверху, чтобы не наезжать на строку примечания
+legendLift (PlotlyLayout c) = hasNote(c) AND (OVERRIDE value(layoutLegendOrientation(c)), 'v') = 'v';
+
+legend (PlotlyLayout c) = JSON FROM
+    orientation = value(layoutLegendOrientation(c)),
+    title = layoutLegendTitle(c),
+    y = 1.0 IF legendLift(c),
+    yanchor = 'top' IF legendLift(c);
+
+// Примечание как фигура в собственной легенде у нижнего края
+noteShape (PlotlyLayout c, INTEGER i) = (JSON FROM
+    type = 'rect',
+    xref = 'paper',
+    yref = 'paper',
+    x0 = 0.0,
+    y0 = 0.0,
+    x1 = 0.0,
+    y1 = 0.0,
+    fillcolor = 'rgba(0,0,0,0)',
+    line = (JSON FROM width = 0),
+    opacity = 0.0,
+    showlegend = TRUE,
+    legend = 'legend2',
+    name = STRING[1000](note(c))) IF i = 1 AND hasNote(c);
+
+noteShapes (PlotlyLayout c) = JSON FROM value = noteShape(c, INTEGER i);
+
+noteLegend (PlotlyLayout c) = (JSON FROM
+    xref = 'container',
+    yref = 'container',
+    x = 1.0,
+    xanchor = 'right',
+    y = 0.0,
+    yanchor = 'bottom',
+    orientation = 'h',
+    bgcolor = 'rgba(0,0,0,0)',
+    borderwidth = 0,
+    itemclick = TFALSE,
+    itemdoubleclick = TFALSE) IF hasNote(c);
 
 axisAutomargin (PlotlyLayout c) = JSON FROM automargin = TRUE IF c IS PlotlyLayout;
 
@@ -126,7 +144,8 @@ layout (PlotlyLayout c) = JSON FROM
     showlegend = layoutShowLegend(c),
     margin = layoutMargin(c),
     legend(c),
-    annotations = annotations(c);
+    shapes = noteShapes(c),
+    legend2 = noteLegend(c);
 
 // Метакоды для размещения на форме
 META layoutToForm(form, obj, pane)

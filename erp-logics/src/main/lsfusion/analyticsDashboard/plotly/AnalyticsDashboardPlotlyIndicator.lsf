@@ -141,7 +141,15 @@ dataItem (Indicator p, INTEGER i) = JSON FROM
 
 data (Indicator p) = JSON FROM value = dataItem(p, INTEGER i);
 
-plotly (Indicator p) = JSON FROM data = data(p), layout(p);
+// строку примечания отодвигаем, т.к. подписи шкалы выходят ниже её рамки
+notePad (Indicator p) = JSON FROM text = '.', side = 'top', font = (JSON FROM size = 14, color = 'rgba(0,0,0,0)');
+
+bulletNoteLegendTitle (Indicator p) = JSON FROM title = notePad(p);
+
+bulletNoteLegend (Indicator p) = (JSON FROM legend2 = concat(noteLegend(p), bulletNoteLegendTitle(p)))
+    IF hasNote(p) AND gaugeShapeBullet(p);
+
+plotly (Indicator p) = JSON FROM data = data(p), layout = (OVERRIDE concat(layout(p), bulletNoteLegend(p)), layout(p));
 
 valueIndicator (Indicator p) = JSON FROM plotly = plotly(p);
 cachedValue = DATA LOCAL NESTED JSON (Indicator);
