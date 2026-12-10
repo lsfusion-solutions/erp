@@ -155,6 +155,8 @@ calculatePromotions 'Рассчитать акции'(Receipt receipt)  {
 
     beforeCalculatePromotions(receipt);
 
+    // compiling the loop's condition takes tens of seconds while the server's caches are cold, so it is skipped when no promotion is active on the receipt's date
+    IF (GROUP SUM 1 IF active(promotionGroup(Promotion promotion)) AND dateFrom(promotion) <= overDate(receipt) AND dateTo(promotion) >= overDate(receipt)) THEN
     FOR PromotionGroup promotionGroup IS PromotionGroup AND active(promotionGroup) AND in(receipt, promotionGroup) ORDER order (promotionGroup) DO {
         //        LOCAL leftSku = NUMERIC[14,3] (Sku);
         //        leftSku(sku) <- quantityReceiptSaleDetailSkuReceipt (sku, receipt);   //'Кол-во товара в документе'
