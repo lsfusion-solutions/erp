@@ -9,11 +9,18 @@ import purejavacomm.*;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static lsfusion.erp.ERPLoggers.cashRegisterlogger;
 
 
 public class FiscalBoardDisplayTextClientAction implements ClientAction {
+
+    // записи на табло идут из основного потока (строка чека, итоги) и из фоновых (отложенный сброс текста):
+    // по одной, иначе вторая натыкается на занятый порт
+    private static final Object portLock = new Object();
+    // номер последней записи: отложенный сброс не выводится, если после его назначения на табло уже писали
+    private static final AtomicLong lastWrite = new AtomicLong();
 
     String line1;
     String line2;
@@ -37,16 +44,28 @@ public class FiscalBoardDisplayTextClientAction implements ClientAction {
         if (baudRateBoard != null && comPortBoard != null) {
 
             if (timeout != null) {
+                long write = lastWrite.incrementAndGet();
                 new Thread(() -> {
                     try {
                         Thread.sleep(timeout);
-                        writeToPort();
+                        synchronized (portLock) {
+                            if (lastWrite.get() == write)
+                                writeToPort();
+                            else
+                                cashRegisterlogger.info("Board writeToPort skipped: newer text already sent");
+                        }
                     } catch (InterruptedException ignored) {
+                    } catch (Throwable t) {
+                        // фоновая запись: кассиру не показываем, только в лог
+                        cashRegisterlogger.error("Board writeToPort failed in background", t);
                     }
 
                 }).start();
             } else {
-                return writeToPort();
+                lastWrite.incrementAndGet();
+                synchronized (portLock) {
+                    return writeToPort();
+                }
             }
         }
         return null;
@@ -109,24 +128,21 @@ public class FiscalBoardDisplayTextClientAction implements ClientAction {
     private void writePureJavaComm(String comPort, Integer baudRate, byte[] line1, byte[] line2) throws SerialPortException, NoSuchPortException, PortInUseException, UnsupportedCommOperationException, IOException {
         CommPortIdentifier portIdentifier = CommPortIdentifier.getPortIdentifier(comPort);
 
-        if (portIdentifier.isCurrentlyOwned()) {
-            throw new RuntimeException("Port is in use");
-        } else {
-            CommPort commPort = portIdentifier.open("lsfusion", 2000);
-            try {
-                if (commPort instanceof purejavacomm.SerialPort) {
-                    purejavacomm.SerialPort serialPort = (purejavacomm.SerialPort) commPort;
-                    serialPort.setSerialPortParams(baudRate, SerialPort.DATABITS_8, SerialPort.STOPBITS_1, SerialPort.PARITY_NONE);
-                    try (OutputStream out = serialPort.getOutputStream()) {
-                        out.write(line1);
-                        out.write(line2);
-                    }
-                } else {
-                    throw new RuntimeException("it's not SerialPort");
+        // занятый порт open ждёт до 2 с и только потом бросает PortInUseException (он перехватывается в writeToPort и пишется в лог)
+        CommPort commPort = portIdentifier.open("lsfusion", 2000);
+        try {
+            if (commPort instanceof purejavacomm.SerialPort) {
+                purejavacomm.SerialPort serialPort = (purejavacomm.SerialPort) commPort;
+                serialPort.setSerialPortParams(baudRate, SerialPort.DATABITS_8, SerialPort.STOPBITS_1, SerialPort.PARITY_NONE);
+                try (OutputStream out = serialPort.getOutputStream()) {
+                    out.write(line1);
+                    out.write(line2);
                 }
-            } finally {
-                commPort.close();
+            } else {
+                throw new RuntimeException("it's not SerialPort");
             }
+        } finally {
+            commPort.close();
         }
     }
 }
