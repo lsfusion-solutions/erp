@@ -78,10 +78,11 @@ public class FiscalBoardDisplayTextClientAction implements ClientAction {
     private boolean writeToPort() {
         long time = System.currentTimeMillis();
         try {
-            cashRegisterlogger.info("Board writeToPort started");
             String comPort = "COM" + comPortBoard;
+            cashRegisterlogger.info(String.format("Board writeToPort started: %s, %s", comPort, comLibrary));
             byte[] line1Bytes = line1.getBytes(Charset.forName("cp866"));
             byte[] line2Bytes = line2.getBytes(Charset.forName("cp866"));
+            logStep("getBytes", time);
             boolean useJssc = comLibrary != null && comLibrary.equals("ScannerDaemon_ComLibrary.jssc");
             if (useJssc) {
                 writeJssc(comPort, baudRateBoard, line1Bytes, line2Bytes);
@@ -104,32 +105,55 @@ public class FiscalBoardDisplayTextClientAction implements ClientAction {
         return true;
     }
 
-    private void writeJSerialComm(String comPort, Integer baudRate, byte[] line1, byte[] line2) {
+    // a line after each step, so that a write that hangs shows which step it hangs in: the one after the last line
+    private static long logStep(String step, long start) {
+        long now = System.currentTimeMillis();
+        cashRegisterlogger.info(String.format("Board %s: %s ms", step, now - start));
+        return now;
+    }
+
+    private void writeJSerialComm(String comPort, Integer baudRate, byte[] line1, byte[] line2) throws IOException {
+        long time = System.currentTimeMillis();
+        // the first call in a client also loads the library's native code
         com.fazecast.jSerialComm.SerialPort serialPort = com.fazecast.jSerialComm.SerialPort.getCommPort(comPort);
+        time = logStep("getCommPort", time);
         try {
-            serialPort.openPort();
+            boolean opened = serialPort.openPort();
+            time = logStep("openPort " + opened, time);
+            // writing to a port that did not open fails silently, and the write would be logged as finished
+            if (!opened)
+                throw new IOException(String.format("%s not opened: error code %s at %s", comPort, serialPort.getLastErrorCode(), serialPort.getLastErrorLocation()));
             serialPort.setBaudRate(baudRate);
-            serialPort.writeBytes(line1, line1.length);
-            serialPort.writeBytes(line2, line2.length);
+            int written1 = serialPort.writeBytes(line1, line1.length);
+            int written2 = serialPort.writeBytes(line2, line2.length);
+            time = logStep(String.format("writeBytes %s of %s, %s of %s", written1, line1.length, written2, line2.length), time);
         } finally {
             serialPort.closePort();
+            logStep("closePort", time);
         }
     }
 
     private void writeJssc(String comPort, Integer baudRate, byte[] line1, byte[] line2) throws SerialPortException {
+        long time = System.currentTimeMillis();
         SerialPort serialPort = new SerialPort(comPort);
         serialPort.openPort();
+        time = logStep("openPort", time);
         serialPort.setParams(baudRate, 8, 1, 0);
         serialPort.writeBytes(line1);
         serialPort.writeBytes(line2);
+        time = logStep("writeBytes", time);
         serialPort.closePort();
+        logStep("closePort", time);
     }
 
     private void writePureJavaComm(String comPort, Integer baudRate, byte[] line1, byte[] line2) throws SerialPortException, NoSuchPortException, PortInUseException, UnsupportedCommOperationException, IOException {
+        long time = System.currentTimeMillis();
         CommPortIdentifier portIdentifier = CommPortIdentifier.getPortIdentifier(comPort);
+        time = logStep("getPortIdentifier", time);
 
         // занятый порт open ждёт до 2 с и только потом бросает PortInUseException (он перехватывается в writeToPort и пишется в лог)
         CommPort commPort = portIdentifier.open("lsfusion", 2000);
+        time = logStep("openPort", time);
         try {
             if (commPort instanceof purejavacomm.SerialPort) {
                 purejavacomm.SerialPort serialPort = (purejavacomm.SerialPort) commPort;
@@ -138,11 +162,13 @@ public class FiscalBoardDisplayTextClientAction implements ClientAction {
                     out.write(line1);
                     out.write(line2);
                 }
+                time = logStep("write", time);
             } else {
                 throw new RuntimeException("it's not SerialPort");
             }
         } finally {
             commPort.close();
+            logStep("closePort", time);
         }
     }
 }
