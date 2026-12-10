@@ -293,6 +293,9 @@ httpHeaders(TEXT name) = CASE
     //WHEN name == 'Content-Type' THEN 'application/json'
     WHEN name == 'Authorization' THEN 'Basic ' + basicMTS();
 
+sendErrorCount = DATA LOCAL NESTED INTEGER ();
+sendErrorText = DATA LOCAL NESTED TEXT ();
+
 overSendDispatch ABSTRACT LIST (Dispatch);
 sendDispatch 'Отправить рассылку' (Dispatch d) {
     IF NOT isSend(d) THEN {
@@ -324,7 +327,8 @@ sendDispatch 'Отправить рассылку' (Dispatch d) {
                 logToFile('MTS', messageCaughtException());
                 logToFile('MTS', result());
                 IMPORT importError JSON FROM result();
-                IF error_code() THEN NEW e = DispatchError {
+                IF NOT error_code() THEN error_text() <- STRING[255](messageCaughtException());
+                NEW e = DispatchError {
                     state(d,c) <- STRING[100](error_code());
                     name(d,c) <- error_text();
                     dateTime(d,c) <- currentDateTime();
@@ -334,6 +338,10 @@ sendDispatch 'Отправить рассылку' (Dispatch d) {
                     in(d,e) <- TRUE;
                 }
             }
+            IF error_code() OR error_text() THEN {
+                sendErrorCount() <- sendErrorCount() (+) 1;
+                IF NOT sendErrorText() THEN sendErrorText() <- CONCAT ' ', STRING(error_code()), error_text();
+            }
         }
         overSendDispatch(d);
         APPLY;  
@@ -341,9 +349,13 @@ sendDispatch 'Отправить рассылку' (Dispatch d) {
 }
 
 sendDispatch 'Отправить рассылки (по времени)' () {
+    sendErrorCount() <- NULL;
+    sendErrorText() <- NULL;
     FOR NOT isSend(Dispatch d) AND date(d) == currentDate() AND currentTime() >= timeFrom(d) AND currentTime() <= timeTo(d) DO {
         sendDispatch(d);
     }
+    IF sendErrorCount() THEN
+        throwException('Ошибок отправки сообщений MTS: ' + sendErrorCount() + '\n' + sendErrorText());
 }
 
 EXTEND FORM dispatches
