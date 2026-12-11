@@ -88,9 +88,13 @@ public class EquipmentServerImport {
                             } else {
                                 paymentId = idReceipt + "/" + paymentNumber;
                             }
-                            dataPayment.add(Arrays.asList(paymentId, idReceipt, paymentType, payment.sum, paymentNumber++));
+                            //the payments of a receipt come with each of its receipt details, so each payment is imported once
+                            boolean newPayment = usedPaymentIds.add(paymentId);
+                            if (newPayment)
+                                dataPayment.add(Arrays.asList(paymentId, idReceipt, paymentType, payment.sum, paymentNumber));
+                            paymentNumber++;
 
-                            if (payment.extraFields != null && !usedPaymentIds.contains(paymentId)) {
+                            if (payment.extraFields != null && newPayment) {
                                 for (Map.Entry<String, Object> extraField : payment.extraFields.entrySet()) {
                                     JSONArray dataArray = extraFields.optJSONArray(extraField.getKey());
                                     if (dataArray == null) {
@@ -104,7 +108,6 @@ public class EquipmentServerImport {
                                     extraFields.put(extraField.getKey(), dataArray);
                                 }
                             }
-                            usedPaymentIds.add(paymentId);
                         }
                     }
                 }
