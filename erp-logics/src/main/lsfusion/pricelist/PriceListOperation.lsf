@@ -399,35 +399,46 @@ checkClosePriceListInterval 'Пропускать проверку (дней)' =
 
 checkCloseDate = DATA DATE (UserPriceListDetail);
 
-closePriceLists 'Исключить прайсы с компанией из регистра до даты' () {
-    NEWSESSION {
-        FOR fromDate(UserPriceListDetail d) < subtract(currentDate(), daysToClosePriceList()) AND in(d, priceListTypeToClosePriceList()) AND company(d)
-            AND NOT exclude(d) AND NOT checkCloseDate(d) >= subtract(currentDate(), checkClosePriceListInterval()) ORDER fromDateTime(d), d DO {
-            
-            LOCAL notSkip = BOOLEAN ();
-            IF active(sku(d)) THEN {
-                FOR in(userPriceList(d), Stock s) AND active(s) AND in(d, DataPriceListType t) DO {
-                    IF prevPriceListLedgerA(t, sku(d), s, company(d), currentDateTime()) == d OR prevPriceListLedgerA(t, sku(d), s, company(d), 2040_01_01_00:00) == d THEN {
-                        checkCloseDate(d) <- currentDate();
-                        IF (GROUP SUM 1 IF CHANGED(checkCloseDate(UserPriceListDetail dd))) > 4999 THEN {
-                            logToFile('closePriceList',CONCAT '-', 'APPLY');
-                            APPLY;
-                        }
-                        notSkip() <- TRUE;
-                        logToFile('closePriceList', CONCAT '-', 'SKIP', date(d), number(d), nameCompany(d), idBarcodeSku(d), name(s), name(t));
-                        BREAK;
-                    }
-                }
-            }
-            
-            IF NOT notSkip() THEN {
-                exclude(d) <- TRUE;
-                logToFile('closePriceList', CONCAT '-', 'CLOSE', date(d), number(d), nameCompany(d), idBarcodeSku(d));
-                IF (GROUP SUM 1 IF CHANGED(exclude(UserPriceListDetail dd))) > 49 THEN {
-                    logToFile('closePriceList',CONCAT '-', 'APPLY');
+skipCheckInactiveClosePriceList = ABSTRACT BOOLEAN ();
+inactiveClosePriceList (UserPriceListDetail d) = inactive(sku(d)) AND NOT skipCheckInactiveClosePriceList();
+canClosePriceList (UserPriceListDetail d) = fromDate(d) < subtract(currentDate(), daysToClosePriceList()) AND isPosted(d) AND NOT exclude(d)
+    AND (NOT checkCloseDate(d) >= subtract(currentDate(), checkClosePriceListInterval()) OR inactiveClosePriceList(d));
+
+closePriceListDetail (UserPriceListDetail d) {
+    LOCAL isActual = BOOLEAN ();
+    IF sku(d) AND NOT inactiveClosePriceList(d) THEN {
+        FOR in(userPriceList(d), Stock s) AND active(s) AND in(d, DataPriceListType t) DO {
+            IF company(d) THEN
+                isActual() <- prevPriceListLedgerA(t, sku(d), s, company(d), currentDateTime()) = d OR prevPriceListLedgerA(t, sku(d), s, company(d), 2040_01_01_00:00) = d;
+            ELSE
+                isActual() <- prevPriceListLedgerA(t, sku(d), s, currentDateTime()) = d OR prevPriceListLedgerA(t, sku(d), s, 2040_01_01_00:00) = d;
+            IF isActual() THEN {
+                checkCloseDate(d) <- currentDate();
+                IF (GROUP SUM 1 IF CHANGED(checkCloseDate(UserPriceListDetail dd))) > 4999 THEN {
+                    logToFile('closePriceList', CONCAT '-', 'APPLY');
                     APPLY;
                 }
+                isActual() <- TRUE;
+                logToFile('closePriceList', CONCAT '-', 'SKIP', date(d), number(d), nameCompany(d), idBarcodeSku(d), name(s), name(t));
+                BREAK;
             }
+        }
+    }
+
+    IF NOT isActual() THEN {
+        exclude(d) <- TRUE;
+        logToFile('closePriceList', CONCAT '-', 'CLOSE', date(d), number(d), nameCompany(d), idBarcodeSku(d));
+        IF (GROUP SUM 1 IF CHANGED(exclude(UserPriceListDetail dd))) > 49 THEN {
+            logToFile('closePriceList', CONCAT '-', 'APPLY');
+            APPLY;
+        }
+    }
+}
+
+closePriceLists 'Исключить прайсы с компанией из регистра до даты' () {
+    NEWSESSION {
+        FOR canClosePriceList(UserPriceListDetail d) AND in(d, priceListTypeToClosePriceList()) AND company(d) ORDER fromDateTime(d), d DO {
+            closePriceListDetail(d);
         }
         
         APPLY;
@@ -439,33 +450,8 @@ nameOperationToClosePriceListNotCompany 'Операция для исключе�
 
 closePriceListsNotCompany 'Исключить прайсы без компании из регистра до даты' () {
     NEWSESSION {
-        FOR fromDate(UserPriceListDetail d) < subtract(currentDate(), daysToClosePriceList()) AND operation(d) == operationToClosePriceListNotCompany() AND NOT company(d)
-                AND NOT exclude(d) AND (NOT checkCloseDate(d) >= subtract(currentDate(), checkClosePriceListInterval()) OR inactive(sku(d))) ORDER d DO {
-            
-            LOCAL notSkip = BOOLEAN ();
-            IF active(sku(d)) THEN {
-                FOR in(userPriceList(d), Stock s) AND active(s) AND in(d, DataPriceListType t) DO {
-                    IF prevPriceListLedgerB(t, sku(d), s, currentDateTime()) == d OR prevPriceListLedgerA(t, sku(d), s, 2040_01_01_00:00) == d THEN {
-                        checkCloseDate(d) <- currentDate();
-                        IF (GROUP SUM 1 IF CHANGED(checkCloseDate(UserPriceListDetail dd))) > 4999 THEN {
-                            logToFile('closePriceList',CONCAT '-', 'APPLY');
-                            APPLY;
-                        }
-                        notSkip() <- TRUE;
-                        logToFile('closePriceList', CONCAT '-', 'SKIP', date(d), number(d), idBarcodeSku(d), name(s), name(t));
-                        BREAK;
-                    }
-                }
-            }
-            
-            IF NOT notSkip() THEN {
-                exclude(d) <- TRUE;
-                logToFile('closePriceList', CONCAT '-', 'CLOSE', date(d), number(d), idBarcodeSku(d));
-                IF (GROUP SUM 1 IF CHANGED(exclude(UserPriceListDetail dd))) > 49 THEN {
-                    logToFile('closePriceList',CONCAT '-', 'APPLY');
-                    APPLY;
-                }
-            }
+        FOR canClosePriceList(UserPriceListDetail d) AND operation(d) = operationToClosePriceListNotCompany() AND NOT company(d) ORDER fromDateTime(d), d DO {
+            closePriceListDetail(d);
         }
         
         APPLY;
