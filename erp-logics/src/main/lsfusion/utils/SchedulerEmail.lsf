@@ -5,11 +5,12 @@ REQUIRE Scheduler;
 NAMESPACE Scheduler;
 
 notifyEmail 'Email для уведомлений' = DATA STRING () PREREAD;
+sendNotifyFile 'Отправлять файл с ошибками' = DATA BOOLEAN () PREREAD;
 
 notifyFailure 'Уведомлять об ошибке' = DATA BOOLEAN (ScheduledTask);
 
 EXTEND FORM scheduledTask
-    PROPERTIES() notifyEmail
+    PROPERTIES() notifyEmail, sendNotifyFile
     
     PROPERTIES(t) notifyFailure
 ;
@@ -17,11 +18,28 @@ EXTEND FORM scheduledTask
 DESIGN scheduledTask {
     settingsContainer {
         MOVE PROPERTY(notifyEmail());
+        MOVE PROPERTY(sendNotifyFile());
     }
 }
 
-WHEN SET(isFailed(ScheduledTaskLog l)) AND notifyFailure(scheduledTask(l)) AND notifyEmail() DO
+WHEN SET(isFailed(ScheduledTaskLog l)) AND notifyFailure(scheduledTask(l)) AND notifyEmail() AND NOT sendNotifyFile() DO {
     EMAIL
-        SUBJECT 'Scheduler task failure ' + name(scheduledTask(l))
+        SUBJECT 'Ошибки при выполнении задания: ' + name(scheduledTask(l))
         TO notifyEmail();
-    
+}
+
+FORM listFailure
+    OBJECTS sl = ScheduledTaskLog
+    OBJECTS tlg = ScheduledClientTaskLog
+    PROPERTIES name 'Задание' = name(scheduledTask(sl))
+    PROPERTIES (tlg) message, date
+    FILTERS scheduledTaskLog(tlg) = sl, failed(tlg)
+;
+
+WHEN SET(isFailed(ScheduledTaskLog l)) AND notifyFailure(scheduledTask(l)) AND notifyEmail() AND sendNotifyFile() DO {
+    PRINT listFailure OBJECTS sl = l XLSX TO file;
+    EMAIL
+        SUBJECT 'Ошибки при выполнении задания: ' + name(scheduledTask(l))
+        TO notifyEmail()
+        ATTACH file() NAME 'listFailure'+ '/' + date(l);
+}
