@@ -56,6 +56,13 @@ changePurchaseInvoiceDetailCustom (UserInvoiceDetail d) + {
     MESSAGE 'Изменить основание можно только если со строкой не связаны справки Б';
 }
 
+// партия и наименование для документов меняются вместе с основанием
+useOverChangeBatch (UserInvoiceDetail d) += quantityF2Reg(d) > 0;
+overChangeBatch (UserInvoiceDetail d) + {
+    IF quantityF2Reg(d) THEN
+        MESSAGE 'Изменить партию можно только если со строкой не связаны справки Б';
+}
+
 CONSTRAINT ((CHANGED(supplierStock(UserInvoice i)) AND PREV(supplierStock(i))) OR (CHANGED(customerStock(i)) AND PREV(customerStock(i))))
     AND (GROUP SUM 1 IF quantity(UserInvoiceDetail d, F2Reg r) AND userInvoice(d) = i)
     MESSAGE 'Запрещено изменять склады накладной (закупка-возврат), со строками которой связаны справки Б';
@@ -69,19 +76,28 @@ fillQuantityLot (UserInvoiceDetail d) {
     quantity(d, F2Reg r) <- quantityLot(d, r);
 }
 
-syncQuantityLot (UserInvoiceDetail d) = d IS UserInvoiceDetail AND lotType(sku(d)) = LotType.alcohol AND NOT hideFillQuantity(userInvoice(d));
+lotAlcohol (UserInvoiceDetail d) = lotType(sku(d)) = LotType.alcohol AND useLot(userInvoice(d));
+
+syncQuantityLot (UserInvoiceDetail d) = lotAlcohol(d) AND NOT hideFillQuantity(userInvoice(d));
 
 // в форме количество и справки Б меняются сразу, при изменении марок вне форм - при сохранении
 WHEN LOCAL CHANGED(quantityLot(UserInvoiceDetail d)) AND syncQuantityLot(d) DO fillQuantityLot(d);
 WHEN CHANGED(quantityLot(UserInvoiceDetail d)) AND syncQuantityLot(d) DO fillQuantityLot(d);
 
 CONSTRAINT (SET(isPosted(UserInvoiceDetail d)) OR CHANGED(quantity(d)) OR CHANGED(quantityLot(d)))
-    AND isPosted(d) AND useLot(userInvoice(d)) AND lotType(sku(d)) = LotType.alcohol
+    AND (isPosted(d) OR quantityLot(d)) AND lotAlcohol(d)
     AND (quantity(d) OR quantityLot(d)) AND NOT quantity(d) = quantityLot(d)
     AND NOT disableEGAISDocumentConstraints()
     MESSAGE 'Для маркированной алкогольной продукции количество по строке накладной (закупка-возврат) должно соответствовать количеству марок';
 
-hideFillQuantity (UserInvoiceDetail d, F2Reg r) += lotType(sku(d)) = LotType.alcohol AND r IS F2Reg;
+CONSTRAINT (SETCHANGED(quantity(UserInvoiceDetail d, F2Reg r)) OR CHANGED(quantityLot(d, r)))
+    AND lotAlcohol(d) AND NOT quantity(d, r) == quantityLot(d, r)
+    AND NOT disableEGAISDocumentConstraints()
+    MESSAGE 'Для маркированной алкогольной продукции количество по справке Б должно соответствовать количеству марок этой справки Б в строке накладной (закупка-возврат)';
+
+hideFillQuantity (UserInvoiceDetail d, F2Reg r) += lotAlcohol(d) AND r IS F2Reg;
+overCheckQuantity (UserInvoiceDetail d, F2Reg r, NUMERIC[16,5] n) +=
+    'Для маркированной алкогольной продукции количество по справке Б заполняется по маркам строки' IF lotAlcohol(d) AND r IS F2Reg AND n IS NUMERIC[16,5];
 
 calcQuantitySupplier (UserInvoiceDetail d, F2Reg r) =
     PARTITION UNGROUP PurchaseReturn.quantity LIMIT prevCurrentBalance(r)
@@ -91,10 +107,13 @@ fillQuantity (UserInvoice i) + WHEN i IS UserInvoice THEN {
     quantity(UserInvoiceDetail d, F2Reg r) <- NULL WHERE userInvoice(d) = i;
     quantity(UserInvoiceDetail d, F2Reg r) <- quantityLot(d, r) WHERE userInvoice(d) = i;
     quantity(UserInvoiceDetail d, F2Reg r) <- calcQuantitySupplier(d, r)
-        WHERE userInvoice(d) = i AND NOT quantityF2Reg(d) AND NOT lotType(sku(d)) = LotType.alcohol;
+        WHERE userInvoice(d) = i AND NOT quantityF2Reg(d) AND NOT lotAlcohol(d);
 }
 
 // ---- добавление строки по коду маркировки ----
+
+// остаток марки на начало сессии без учёта самой накладной
+prevAvailableQuantity (Lot l, Stock st, UserInvoice i) = PREV(availableQuantity(l, st) (+) (quantity(i, l) IF isPosted(i)));
 
 afterInputLotBarcode (UserInvoice i) + {
     FOR Lot l = lot(lotBarcode()) AND lotType(sku(l)) = LotType.alcohol
@@ -102,9 +121,12 @@ afterInputLotBarcode (UserInvoice i) + {
         LOCAL message = STRING ();
         IF NOT supplierStock(i) OR NOT customerStock(i) THEN
             message() <- 'Перед добавлением кода маркировки заполните склады поставщика и покупателя накладной';
+        ELSE IF NOT prevAvailableQuantity(l, customerStock(i), i) > 0 AND NOT skipAvailableQuantity(l) THEN
+            message() <- 'Код маркировки отсутствует на остатке склада покупателя накладной';
         ELSE IF NOT disableEGAISDocumentConstraints() THEN
             message() <- CASE
                 WHEN NOT f2Reg(markCode(id(l))) THEN 'Для кода маркировки не определена справка Б'
+                WHEN NOT client(f2Reg(markCode(id(l)))) = client(customerStock(i)) THEN 'Справка Б кода маркировки числится не на складе покупателя накладной'
                 WHEN NOT fromSupplier(d, f2Reg(markCode(id(l)))) THEN 'Код маркировки получен не от склада поставщика, указанного в накладной'
                 WHEN requireInvoiceDetailEGAIS() AND NOT purchaseInvoiceDetail(f2Reg(markCode(id(l))))
                     THEN 'Для кода маркировки не найдена накладная (закупка), по которой он получен от поставщика';
@@ -113,6 +135,8 @@ afterInputLotBarcode (UserInvoice i) + {
             quantity(d, l) <- NULL;
             IF NOT quantityLot(d) AND NOT PREV(d IS UserInvoiceDetail) THEN
                 DELETE d;
+            ELSE IF quantity(d) = (quantityLot(d) (+) count(l)) THEN
+                quantity(d) <- quantityLot(d);
             MESSAGE message();
         } ELSE FOR requireInvoiceDetailEGAIS() AND Purchase.InvoiceDetail pd = purchaseInvoiceDetail(f2Reg(markCode(id(l))))
             AND NOT invoiceDetail(d) = pd DO {
@@ -120,6 +144,8 @@ afterInputLotBarcode (UserInvoice i) + {
                 invoiceDetail(d) <- pd;
             ELSE {
                 quantity(d, l) <- NULL;
+                IF quantity(d) = (quantityLot(d) (+) count(l)) THEN
+                    quantity(d) <- quantityLot(d);
                 FOR UserInvoiceDetail nd = (GROUP MAX UserInvoiceDetail dd IF userInvoice(dd) = i AND invoiceDetail(dd) = pd) DO {
                     quantity(nd, l) <- 1.0;
                     SEEK userInvoice.d = nd;
