@@ -28,8 +28,9 @@ descriptionPurchaseInvoiceDetail 'Накладная (закупка)' (F2Reg r)
 
 // справка Б получена от склада поставщика накладной
 fromSupplier (UserInvoiceDetail d, F2Reg r) = shipper(supplierWayBillPosition(r)) = client(supplierStock(d));
-// справка Б получена по накладной (закупка), указанной в основании строки
-ofInvoiceDetail (UserInvoiceDetail d, F2Reg r) = EGAISPurchase.quantity(invoiceDetail(d), supplierWayBillPosition(r));
+// справка Б получена по накладной (закупка), указанной в основании строки, по любой её строке с товаром строки
+ofInvoiceDetail (UserInvoiceDetail d, F2Reg r) = GROUP SUM 1 IF EGAISPurchase.quantity(Purchase.InvoiceDetail pd, supplierWayBillPosition(r))
+    AND Purchase.invoice(pd) = Purchase.invoice(invoiceDetail(d)) AND Purchase.sku(pd) = sku(d);
 
 matchesSupplier (UserInvoiceDetail d, F2Reg r) = fromSupplier(d, r) AND (ofInvoiceDetail(d, r) OR NOT invoiceDetail(d));
 
@@ -139,14 +140,14 @@ afterInputLotBarcode (UserInvoice i) + {
                 quantity(d) <- quantityLot(d);
             MESSAGE message();
         } ELSE FOR requireInvoiceDetailEGAIS() AND Purchase.InvoiceDetail pd = purchaseInvoiceDetail(f2Reg(markCode(id(l))))
-            AND NOT invoiceDetail(d) = pd DO {
+            AND NOT ofInvoiceDetail(d, f2Reg(markCode(id(l)))) DO {
             IF NOT invoiceDetail(d) AND quantityLot(d) = count(l) THEN
                 invoiceDetail(d) <- pd;
             ELSE {
                 quantity(d, l) <- NULL;
                 IF quantity(d) = (quantityLot(d) (+) count(l)) THEN
                     quantity(d) <- quantityLot(d);
-                FOR UserInvoiceDetail nd = (GROUP MAX UserInvoiceDetail dd IF userInvoice(dd) = i AND invoiceDetail(dd) = pd) DO {
+                FOR UserInvoiceDetail nd = (GROUP MAX UserInvoiceDetail dd IF userInvoice(dd) = i AND ofInvoiceDetail(dd, f2Reg(markCode(id(l))))) DO {
                     quantity(nd, l) <- 1.0;
                     SEEK userInvoice.d = nd;
                 } ELSE NEW nd = UserInvoiceDetail {
