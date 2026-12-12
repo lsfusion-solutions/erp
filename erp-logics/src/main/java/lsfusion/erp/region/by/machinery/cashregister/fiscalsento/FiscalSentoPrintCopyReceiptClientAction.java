@@ -16,7 +16,13 @@ public class FiscalSentoPrintCopyReceiptClientAction extends FiscalSentoClientAc
             FiscalSento.repeatReceipt();
             return null;
         } catch (RuntimeException e) {
-            FiscalSento.cancelReceipt();
+            // отмена чека тоже может упасть (касса в режиме меню, порт не открыт); исключение отсюда ушло бы на сервер
+            // «Внутренней ошибкой» и потеряло исходную ошибку — возвращаем её сообщением, как в FiscalSentoPrintReceiptClientAction
+            try {
+                FiscalSento.cancelReceipt();
+            } catch (RuntimeException cancelError) {
+                return e.getMessage() + "\nНе удалось отменить чек на кассе: " + cancelError.getMessage();
+            }
             return e.getMessage();
         } finally {
             FiscalSento.closePort();
