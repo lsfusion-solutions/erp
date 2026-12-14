@@ -334,7 +334,7 @@ public class DreamkasServer {
                     payments.add(Payment.getCash(sumCash));
                 }
                 if(sumCard.compareTo(BigDecimal.ZERO) != 0) {
-                    payments.add(Payment.getCash(sumCard));
+                    payments.add(Payment.getCard(sumCard));
                 }
 
                 salesInfoList.add(DreamkasHandler.getSalesInfo(false, false, cashRegister.numberGroup, cashRegister.number, numberZReport, sqlDateToLocalDate(dateZReport), sqlTimeToLocalTime(timeZReport),
