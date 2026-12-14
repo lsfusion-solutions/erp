@@ -172,6 +172,9 @@ countLedger 'Кол-во движений' (Batch batch, Department department) 
 
 countBatchLedger 'Кол-во движений' = GROUP SUM countLedger(Batch batch, Department dep) BY dep;
 
+sku (Batch batch, Department department) = sku(batch) IF countLedger(batch, department) MATERIALIZED;
+INDEX sku(Batch batch, Department department), department;
+
 inTotal 'Приход в отдел' =
     GROUP SUM quantity(BinLedger ledger) IF active(ledger) AND NOT outDepartment(ledger) = inDepartment(ledger) BY batch(ledger), inDepartment(ledger) MATERIALIZED;
 
