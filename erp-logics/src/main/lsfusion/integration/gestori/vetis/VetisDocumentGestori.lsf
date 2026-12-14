@@ -2486,7 +2486,10 @@ purchaseInvoiceSaleGestori (Sale.Invoice i) = SalePurchaseInvoice.purchaseInvoic
 hasPurchaseShipmentSaleGestori (Sale.Invoice i) = GROUP SUM 1 IF
     Purchase.invoiceShipmentDetail(Purchase.InvoiceDetail pd) AND Purchase.invoice(pd) = purchaseInvoiceSaleGestori(i);
 
-toProcessIncomingSaleGestori (Sale.Invoice i) = VetisPurchase.toProcess(purchaseInvoiceSaleGestori(i));
+forbidVetisGestori 'Запрет работы с ВЕТИС' = DATA BOOLEAN (Stock);
+
+// гашение на стороне получателя не выполняется, если на его складе установлен «Запрет работы с ВЕТИС»
+toProcessIncomingSaleGestori (Sale.Invoice i) = VetisPurchase.toProcess(purchaseInvoiceSaleGestori(i)) AND NOT forbidVetisGestori(Sale.customerStock(i));
 
 processIncomingSaleGestori 'Оформить входящую партию' (Sale.Invoice i) {
     IF NOT hasPurchaseShipmentSaleGestori(i) THEN {
@@ -2522,7 +2525,6 @@ EXTEND FORM Sale.userInvoice
 // ---- Запреты работы с ВЕТИС по складу ----
 
 forbidReturnVetDocumentGestori 'Запрет оформления возвратных ВСД' = DATA BOOLEAN (Stock);
-forbidVetisGestori 'Запрет работы с ВЕТИС' = DATA BOOLEAN (Stock);
 
 EXTEND FORM departmentStore
     PROPERTIES(d) forbidReturnVetDocumentGestori, forbidVetisGestori

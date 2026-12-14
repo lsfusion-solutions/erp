@@ -57,6 +57,12 @@ overToReceive = ABSTRACT BOOLEAN (ApplicationRequest);
 toReceive 'Ожидается ответ' (ApplicationRequest r) = (r IS ApplicationRequest AND NOT status(r) AND NOT error(r)) OR status(r) = ApplicationRequestStatus.IN_PROCESS OR overToReceive(r) MATERIALIZED INDEXED;
 
 receiveApplicationRequest 'Получить заявку' (ApplicationRequest r) {
+    IF forbidExchange(r) THEN {
+        logToFile('vetis', forbidExchange(r));
+        MESSAGE forbidExchange(r) NOWAIT;
+        RETURN;
+    }
+
     NEWSESSION {
         EXPORT receiveApplicationResultRequest OBJECTS r = r XML;
 
