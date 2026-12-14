@@ -71,7 +71,13 @@ sign(FILE contentSubXML, EDSService e, INTEGER subjectSide) {
     }
 }
 
+beforeSignSupplier ABSTRACT LIST FIRST (STRING[100], EInvoice, EDSService, BOOLEAN);
+beforeSignCustomer ABSTRACT LIST FIRST (STRING[100], EInvoice, EDSService, BOOLEAN);
+
+stopSign = DATA LOCAL BOOLEAN ();
+
 getSignedDocumentSupplier(STRING[100] provider, EInvoice e, FILE contentSubXML, BOOLEAN interactive) + {
+    stopSign() <- NULL;
     LOCAL EDSService = EDSService ();
     LOCAL isAutoApn = BOOLEAN ();
     IF NOT disableAutoBlrapn() AND EDSServiceTopBy(supplier(e)) AND NOT interactive THEN {
@@ -85,7 +91,8 @@ getSignedDocumentSupplier(STRING[100] provider, EInvoice e, FILE contentSubXML, 
         IF aliasEDSServiceSupplier(e) AND (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e)) THEN {
             keyID() <- IF isAutoApn() THEN aliasEDSService(supplier(e)) ELSE  aliasEDSServiceSupplier(e);
             password() <-  IF isAutoApn() THEN passwordEDSService(supplier(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e));
-            sign(contentSubXML, EDSServiceSupplier(provider,e), NULL);
+            beforeSignSupplier(provider, e, EDSServiceSupplier(provider,e), interactive);
+            IF NOT stopSign() THEN sign(contentSubXML, EDSServiceSupplier(provider,e), NULL);
         } ELSE {
             IF interactive THEN {
                 MESSAGE provider + ' Документ ' + deliveryNoteNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
@@ -97,6 +104,7 @@ getSignedDocumentSupplier(STRING[100] provider, EInvoice e, FILE contentSubXML, 
 }
 
 getSignedDocumentCustomer(STRING[100] provider, EInvoice e, FILE contentSubXML, BOOLEAN interactive) + {
+    stopSign() <- NULL;
     LOCAL EDSService = EDSService ();
     LOCAL isAutoApn = BOOLEAN ();
     IF NOT disableAutoBlrapn() AND EDSServiceTopBy(customer(e)) AND NOT interactive THEN {
@@ -110,7 +118,8 @@ getSignedDocumentCustomer(STRING[100] provider, EInvoice e, FILE contentSubXML, 
         IF aliasEDSServiceCustomer(e) AND (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e)) THEN {
             keyID() <- IF isAutoApn() THEN aliasEDSService(customer(e)) ELSE  aliasEDSServiceCustomer(e);
             password() <- IF isAutoApn() THEN passwordEDSService(customer(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e));
-            sign(contentSubXML, EDSService(), NULL);
+            beforeSignCustomer(provider, e, EDSService(), interactive);
+            IF NOT stopSign() THEN sign(contentSubXML, EDSService(), NULL);
         } ELSE {
             IF interactive THEN {
                 MESSAGE provider + ' Документ ' + deliveryNoteNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
