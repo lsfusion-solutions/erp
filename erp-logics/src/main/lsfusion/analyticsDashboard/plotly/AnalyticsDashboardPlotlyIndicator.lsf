@@ -65,12 +65,16 @@ deltaValueFormat 'Формат значения' = DATA STRING (Indicator); //d3
 deltaRelative 'Отклонение в процентах' = DATA BOOLEAN (Indicator);
 deltaPercent (Indicator p) = deltaRelative(p) AND deltaReference(p) != 0;
 
+deltaValueFormatF (Indicator p) = replace(replace(replace(replace(deltaValueFormat(p), 'f', '%'), 'd', '%'), 'r', '%'), 'g', '%');
+deltaValueFormatPercent (Indicator p) = (OVERRIDE deltaValueFormatF(p) IF Utils.regexPatternMatch(deltaValueFormatF(p), '%'), '%')
+    IF deltaValueFormat(p) AND deltaPercent(p) AND Utils.regexPatternMatch(deltaValueFormat(p), '^[^%]*$');
+
 delta (Indicator p) = JSON FROM
     reference = deltaReference(p),
     position = value(deltaPosition(p)),
     prefix = deltaPrefix(p),
     suffix = deltaSuffix(p),
-    valueformat = deltaValueFormat(p) IF NOT deltaPercent(p) OR Utils.regexPatternMatch(deltaValueFormat(p), '%'),
+    valueformat = (OVERRIDE deltaValueFormatPercent(p), deltaValueFormat(p)),
     relative = deltaPercent(p) IF deltaPercent(p);
 
 value 'Значение' = DATA NUMERIC (Indicator);
