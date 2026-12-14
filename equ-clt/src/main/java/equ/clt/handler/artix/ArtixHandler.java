@@ -1893,6 +1893,8 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                                         serialNum = kkmsObject.getString("serialNum");
                                     }
 
+                                    String regNumber = getRegNumber(documentObject);
+
                                     Long timeBeg = parseDateTime(documentObject.get("timeBeg"));
                                     Long timeEnd = parseDateTime(documentObject.get("timeEnd"));
                                     if (timeBeg != null) {
@@ -1909,6 +1911,9 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                                             zReportExtraFields.put("endShift", sqlTimestampToLocalDateTime(new Timestamp(timeEnd)));
                                         }
                                         zReportExtraFields.put("serialNum", serialNum);
+                                        if (regNumber != null) {
+                                            zReportExtraFields.put("regNumber", regNumber);
+                                        }
 
                                         externalSumMap.put(numberCashRegister + "/" + numberZReport, zReportExtraFields);
                                         shiftList.add(new ShiftInfo(numberCashRegister, numberZReport, timeBeg, timeEnd));
@@ -2348,6 +2353,47 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
         } else if(object instanceof Double) {
             return BigDecimal.valueOf((Double) object);
         } else return null;
+    }
+
+    private String getRegNumber(JSONObject documentObject) {
+        String regNumber = null;
+        JSONArray reports = documentObject.optJSONArray("reports");
+        if (reports != null) {
+            for (int i = 0; i < reports.length(); i++) {
+                JSONObject report = reports.optJSONObject(i);
+                if (report != null) {
+                    JSONObject rawdataObject = report.optJSONObject("rawdata");
+                    if (rawdataObject == null) {
+                        String rawdata = trimToNull(report.optString("rawdata", null));
+                        if (rawdata != null && rawdata.startsWith("{")) {
+                            try {
+                                rawdataObject = new JSONObject(rawdata);
+                            } catch (JSONException ignored) {
+                            }
+                        }
+                    }
+                    if (rawdataObject != null) {
+                        JSONObject data = rawdataObject.optJSONObject("data");
+                        if (data != null) {
+                            JSONObject tokenInfo = data.optJSONObject("tokenInfo");
+                            if (tokenInfo == null) {
+                                JSONObject xReport = data.optJSONObject("xReport");
+                                if (xReport != null) {
+                                    tokenInfo = xReport.optJSONObject("tokenInfo");
+                                }
+                            }
+                            if (tokenInfo != null) {
+                                String value = trimToNull(tokenInfo.optString("regNumber", null));
+                                if (value != null) {
+                                    regNumber = value;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return regNumber;
     }
 
     public List<CashierTime> readCashierTime(File file, Map<Integer, CashRegisterInfo> departNumberCashRegisterMap) throws JSONException, ParseException, IOException {
