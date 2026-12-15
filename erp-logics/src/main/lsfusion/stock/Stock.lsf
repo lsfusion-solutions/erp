@@ -828,6 +828,9 @@ END
 
 // -------- Диалоги по выбору складов поставщиков/компаний/покупателей когда нет организация ----------- //
 
+overDialogStock (Stock s, StockGroup sg) = ABSTRACT CASE BOOLEAN (Stock, StockGroup);
+overDialogBackgroundStock (Stock s) = ABSTRACT COLOR (Stock);
+
 FORM companysStock 'Склады'
 
     TREE stockTree a = BPSTRING[3], sg = StockGroup PARENT parent(sg)
@@ -835,11 +838,11 @@ FORM companysStock 'Склады'
     ORDERS order(sg), customOrder(sg), sgTreeName
     FILTERS stringEqualsAll(a)
 
-    OBJECTS s = Stock
+    OBJECTS s = Stock BACKGROUND overDialogBackgroundStock(s)
     PROPERTIES(s) READONLY id, stockName = name, nameLegalEntity, nameCountry, address
     PROPERTIES(s) NEWSESSION EDIT
     ORDERS stockName
-    FILTERS isParent(sg, s) OR (s IS Stock AND NOT sg),
+    FILTERS isParent(sg, s) OR (s IS Stock AND NOT sg) OR overDialogStock(s, sg),
             isCompany(s), accessCompany(currentUser(), legalEntity(s)) OR NOT countAccessCompany(currentUser())
 
     FILTERGROUP inactiveStock FILTER 'Активный' active(s) 'ctrl F10' DEFAULT        
