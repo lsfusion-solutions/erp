@@ -172,6 +172,13 @@ function initInputRender(mode, options) {
             element.append(inp)
             element.input = inp
 
+            // focusInput: <input> - элемент фокуса значения, платформа фокусирует его сама (defaultComponent при открытии
+            // формы, ACTIVATE PROPERTY, Tab), а не внешний div значения, с которого клавиши уходят горячим клавишам формы.
+            // Штатный контракт рендереров (lsfUtils.setFocusElement) есть с версии 6.0; без него поле фокусирует
+            // наблюдатель ниже (класс panelRendererValueFocused)
+            if (options && options.focusInput && window.lsfUtils && window.lsfUtils.setFocusElement)
+                window.lsfUtils.setFocusElement(element, inp)
+
             if (listeners) {
                 for (let arg in listeners) {
                     inp.addEventListener(arg, listeners[arg])

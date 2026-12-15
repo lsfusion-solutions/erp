@@ -83,11 +83,13 @@ function inputIntegerAlwaysFocused() {
 }
 
 // Текстовое поле с системной экранной клавиатурой.
-// Без alwaysFocused: иначе фокус постоянно возвращается в поле и клавиатура не закрывается
-function inputText(selectOnShow) {
+// Без alwaysFocused: иначе фокус постоянно возвращается в поле и клавиатура не закрывается.
+// focusInput: платформа фокусирует само поле, а не внешний div значения (initInputRender)
+function inputText(selectOnShow, focusInput) {
     const options = {
         inputMode: 'text',
         selectOnShow: selectOnShow,
+        focusInput: focusInput,
         listeners: {
             // Печатные символы не отдаем горячим клавишам формы ('1', '2', ...)
             keydown: (e) => { if (e.key && e.key.length === 1) e.stopPropagation() },
@@ -113,6 +115,12 @@ function inputText(selectOnShow) {
 // Варианты ...Selected - для экрана ввода по одному полю: при появлении поля фокус в нем и текст выделен (selectOnShow)
 function inputTextSelected() {
     return inputText(true)
+}
+
+// Поле поиска в диалоге выбора (focus при открытии - defaultComponent в DESIGN): при открытии диалога фокус сразу
+// в поле, набранный текст фильтрует список. Текст при фокусе не выделяется (в отличие от ...Selected)
+function inputTextFocused() {
+    return inputText(false, true)
 }
 
 // Число (количество, цена) с системной цифровой экранной клавиатурой - для экранов ввода полей, где
@@ -158,6 +166,48 @@ function inputDecimalText(selectOnShow) {
 
 function inputDecimalTextSelected() {
     return inputDecimalText(true)
+}
+
+// Количество ценников: целое от 1 до 99 (проверка - в printPriceTags, DataTerminalPriceTag.lsf): поле не принимает
+// больше двух цифр, после ручного ввода (Enter, потеря фокуса) значение приводится к диапазону. Кнопки −/+ - общего
+// вида кнопок ТСД (классы btn custom-button ok, как у «Печать»; размеры - dataTerminalDocumentDetailEdit.css)
+function inputPriceTagQuantity() {
+    const decimal = inputDecimalText(false)
+    return {
+        ...decimal,
+        render: (element) => {
+            decimal.render(element)
+            const input = element.input
+            input.inputMode = 'numeric'
+            input.maxLength = 2
+            input.setAttribute('aria-label', 'Ценников')
+
+            // новое значение отправляется на сервер событием input (inputDecimalText)
+            const setQuantity = (quantity) => {
+                const value = String(Math.min(99, Math.max(1, Math.floor(quantity || 0))))
+                if (value === input.value) return
+                input.value = value
+                input.dispatchEvent(new Event('input'))
+            }
+            input.addEventListener('change', () => setQuantity(toDecimalValue(input.value)))
+
+            function stepButton(symbol, label, step) {
+                const button = document.createElement('button')
+                button.type = 'button'
+                button.className = 'btn custom-button ok'
+                button.textContent = symbol
+                button.setAttribute('aria-label', label)
+                button.addEventListener('click', (event) => {
+                    event.stopPropagation()
+                    setQuantity((toDecimalValue(input.value) || 0) + step)
+                })
+                return button
+            }
+
+            element.insertBefore(stepButton('−', 'Уменьшить количество ценников', -1), input)
+            element.append(stepButton('+', 'Увеличить количество ценников', 1))
+        }
+    }
 }
 
 function inputStringAlwaysFocused() {

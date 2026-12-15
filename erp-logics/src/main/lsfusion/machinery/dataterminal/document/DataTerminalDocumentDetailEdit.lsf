@@ -4,7 +4,8 @@ MODULE DataTerminalDocumentDetailEdit;
 // Enter - проверка поля и следующее поле по кругу (после последнего - первое), OK в шапке - сохранение с любого поля,
 // Esc - возврат к строкам без сохранения. Режимы: EDIT - пункт «Редактировать» меню «⋮» строки, ADD - кнопка
 // «Добавить» на экране строк (строки добавляются сканированием штрихкода), PRICE_CHECK - пункт «Проверка цен»
-// главного меню (DataTerminalPriceCheck.lsf): карточка товара с ценой и остатком на складе сотрудника
+// главного меню (DataTerminalPriceCheck.lsf): карточка товара с ценой и остатком на складе сотрудника; печать
+// ценников - блок под карточкой (DataTerminalPriceTag.lsf)
 REQUIRE DataTerminalDocumentDetails, DataTerminalPriceCheck, BarcodeParser, DataTerminalSkus;
 
 NAMESPACE DataTerminal;
@@ -13,6 +14,7 @@ beforeDataTerminalStart() + { INTERNAL CLIENT 'dataTerminalDocumentDetailEdit.cs
 
 // Поля строки в порядке запроса
 CLASS TerminalDetailField 'Поле строки документа ТСД' {
+    number 'Порядковый номер',
     quantity 'Количество',
     extraQuantity 'Доп. количество',
     price 'Цена',
@@ -24,14 +26,15 @@ CLASS TerminalDetailField 'Поле строки документа ТСД' {
 }
 
 order (TerminalDetailField f) = CASE
-    WHEN f = TerminalDetailField.quantity THEN 1
-    WHEN f = TerminalDetailField.extraQuantity THEN 2
-    WHEN f = TerminalDetailField.price THEN 3
-    WHEN f = TerminalDetailField.date1 THEN 4
-    WHEN f = TerminalDetailField.date2 THEN 5
-    WHEN f = TerminalDetailField.field1 THEN 6
-    WHEN f = TerminalDetailField.field2 THEN 7
-    WHEN f = TerminalDetailField.field3 THEN 8;
+    WHEN f = TerminalDetailField.number THEN 1
+    WHEN f = TerminalDetailField.quantity THEN 2
+    WHEN f = TerminalDetailField.extraQuantity THEN 3
+    WHEN f = TerminalDetailField.price THEN 4
+    WHEN f = TerminalDetailField.date1 THEN 5
+    WHEN f = TerminalDetailField.date2 THEN 6
+    WHEN f = TerminalDetailField.field1 THEN 7
+    WHEN f = TerminalDetailField.field2 THEN 8
+    WHEN f = TerminalDetailField.field3 THEN 9;
 
 // Наименования дополнительных полей - из настроек ТСД (GENERAL_ALIAS_*, preferenceAlias в DataTerminalDocumentDetails.lsf),
 // если настройка включена и заполнена; иначе - наименование поля по умолчанию
@@ -47,8 +50,9 @@ fieldCaption (TerminalDetailField f) = OVERRIDE preferenceAlias(aliasPreference(
 
 // Поле запрашивается по настройкам типа документа строки (preferences)
 requested (TerminalDetailField f, TerminalDocumentDetail d) = CASE
+    WHEN f = TerminalDetailField.number THEN requestNPP(preferences(d))
     WHEN f = TerminalDetailField.quantity THEN
-        (d IS TerminalDocumentDetail AND NOT noRequestQuantity(preferences(d)) AND NOT banEditQuantity(preferences(d)))
+        (NOT noRequestQuantity(preferences(d)) AND NOT banEditQuantity(preferences(d)))
     WHEN f = TerminalDetailField.extraQuantity THEN requestExtraQuantity(preferences(d))
     WHEN f = TerminalDetailField.price THEN requestPrice(preferences(d))
     WHEN f = TerminalDetailField.date1 THEN
@@ -71,6 +75,7 @@ firstField (TerminalDocumentDetail d) = GROUP LAST TerminalDetailField f ORDER D
 editedDetail = DATA LOCAL TerminalDocumentDetail ();
 currentField = DATA LOCAL TerminalDetailField ();
 
+editNumber 'Порядковый номер' = DATA LOCAL NUMERIC[10,0] ();
 editQuantity 'Количество' = DATA LOCAL NUMERIC[14,3] ();
 editExtraQuantity 'Доп. количество' = DATA LOCAL NUMERIC[14,3] ();
 editPrice 'Цена' = DATA LOCAL NUMERIC[16,4] ();
@@ -99,6 +104,10 @@ addMessage '' = DATA LOCAL STRING ();
 // Фокус в поле штрихкода: реализация - после добавления поля на форму
 focusAddBarcode ABSTRACT LIST ();
 
+// После скана найденного товара в PRICE_CHECK (уже после возврата фокуса в поле штрихкода) - расширение в других
+// модулях (печать ценников, DataTerminalPriceTag.lsf)
+afterPriceCheckBarcode ABSTRACT LIST (STRING);
+
 // Режим PRICE_CHECK: склад сотрудника, отсканированный товар и его штрихкод упаковки. До первого скана и после скана
 // неизвестного штрихкода товара нет - карточки нет
 priceCheckStock () = stock(currentEmployee());
@@ -121,13 +130,12 @@ htmlSkuCard '' (Sku s, STRING barcode, STRING side, STRING body) = CONCAT '',
         body,
     '</div>';
 
-// PRICE_CHECK: цена (крупно) и остаток на складе сотрудника, код и производитель товара
+// PRICE_CHECK: цена (крупно) и остаток на складе сотрудника - в одной строке, остаток справа от цены
 htmlPriceCheck '' (Sku s, Stock st) = CONCAT '',
     '<div class=price><span class=label>Цена</span><span class=value>',
         (OVERRIDE STRING(NUMERIC[16,2](currentPriceInTerminal(s, st))), '—'), '</span></div>',
     '<div class=balance><span class=label>Остаток</span><span class=value>',
-        (OVERRIDE STRING(NUMERIC[16,3](currentBalance(s, st))), '0'), '</span></div>',
-    '<div class=info>', (CONCAT ' ● ', id(s AS Item), name(Item.manufacturer(s AS Item))), '</div>';
+        (OVERRIDE STRING(NUMERIC[16,3](currentBalance(s, st))), '0'), '</span></div>';
 
 // Дополнительные строки карточки товара в шапке экрана строки (EDIT, ADD), например расписанное по партиям
 // (DataTerminalBatches.lsf)
@@ -138,17 +146,20 @@ htmlEditDetailExtra = ABSTRACT STRING ();
 htmlEditDetailHeader '' () = CASE
     WHEN editedDetail() THEN htmlSkuCard(sku(editedDetail()), barcode(editedDetail()),
         ('<div class=order><span>Заказ</span>' + (OVERRIDE shortQuantity(NUMERIC[16,3](orderQuantity(editedDetail()))), '0') + '</div>')
-            IF terminalOrder(terminalDocument(editedDetail())),
+            IF selectedTerminalOrder(),
         htmlEditDetailExtra())
     WHEN screenMode() = TerminalDetailScreenMode.priceCheck AND priceCheckSku() THEN
-        htmlSkuCard(priceCheckSku(), priceCheckBarcode(), '', htmlPriceCheck(priceCheckSku(), priceCheckStock()));
+        '<div class=dt-price-check-card>'
+            + htmlSkuCard(priceCheckSku(), priceCheckBarcode(), '', htmlPriceCheck(priceCheckSku(), priceCheckStock()))
+            + '</div>';
 
 // На экране все поля, видно только текущее. Числа - с цифровой экранной клавиатурой (inputDecimalText),
 // даты - ДД.ММ.ГГ (inputDateKeyboard), строки - с обычной (inputText). Варианты ...Selected при появлении
 // поля ставят в него фокус и выделяют текст
 EXTEND FORM dataTerminalInternal
     PROPERTIES READONLY terminalDocumentDetailEditHeader = htmlEditDetailHeader() CUSTOM 'htmlText'
-    PROPERTIES dtEditQuantity = editQuantity() CUSTOM 'inputDecimalTextSelected' SHOWIF currentField() = TerminalDetailField.quantity,
+    PROPERTIES dtEditNumber = editNumber() CUSTOM 'inputDecimalTextSelected' SHOWIF currentField() = TerminalDetailField.number,
+               dtEditQuantity = editQuantity() CUSTOM 'inputDecimalTextSelected' SHOWIF currentField() = TerminalDetailField.quantity,
                dtEditExtraQuantity = editExtraQuantity() CUSTOM 'inputDecimalTextSelected' HEADER fieldCaption(TerminalDetailField.extraQuantity)
                    SHOWIF currentField() = TerminalDetailField.extraQuantity,
                dtEditPrice = editPrice() CUSTOM 'inputDecimalTextSelected' SHOWIF currentField() = TerminalDetailField.price,
@@ -179,6 +190,7 @@ DESIGN dataTerminalInternal {
             class = 'dt-edit-input';
             NEW terminalDocumentDetailEditFields {
                 fill = 1;
+                MOVE PROPERTY (dtEditNumber) { align = STRETCH; captionVertical = TRUE; class = 'dt-edit-field'; captionClass = 'dt-edit-field-caption'; valueClass = 'dt-edit-field-value'; }
                 MOVE PROPERTY (dtEditQuantity) { align = STRETCH; captionVertical = TRUE; class = 'dt-edit-field'; captionClass = 'dt-edit-field-caption'; valueClass = 'dt-edit-field-value'; }
                 MOVE PROPERTY (dtEditExtraQuantity) { align = STRETCH; captionVertical = TRUE; class = 'dt-edit-field'; captionClass = 'dt-edit-field-caption'; valueClass = 'dt-edit-field-value'; }
                 MOVE PROPERTY (dtEditPrice) { align = STRETCH; captionVertical = TRUE; class = 'dt-edit-field'; captionClass = 'dt-edit-field-caption'; valueClass = 'dt-edit-field-value'; }
@@ -195,6 +207,7 @@ DESIGN dataTerminalInternal {
 // Фокус в поле ввода текущего поля
 focusCurrentField () {
     CASE
+        WHEN currentField() = TerminalDetailField.number THEN ACTIVATE PROPERTY dataTerminalInternal.dtEditNumber;
         WHEN currentField() = TerminalDetailField.quantity THEN ACTIVATE PROPERTY dataTerminalInternal.dtEditQuantity;
         WHEN currentField() = TerminalDetailField.extraQuantity THEN ACTIVATE PROPERTY dataTerminalInternal.dtEditExtraQuantity;
         WHEN currentField() = TerminalDetailField.price THEN ACTIVATE PROPERTY dataTerminalInternal.dtEditPrice;
@@ -213,6 +226,7 @@ beforeSaveEditedDetail ABSTRACT LIST (TerminalDocumentDetail);
 // Значения строки - в поля ввода, текущее - первое запрашиваемое поле
 loadEditedDetail (TerminalDocumentDetail d) {
     editedDetail() <- d;
+    editNumber() <- number(d);
     editQuantity() <- quantity(d);
     editExtraQuantity() <- extraQuantity(d);
     editPrice() <- price(d);
@@ -265,7 +279,8 @@ afterTerminalDocumentDetailMenu (TerminalDocumentDetail d) + {
 extraFieldError = ABSTRACT CASE STRING (TerminalDetailField);
 
 // Проверка введенного значения поля: перед переходом к следующему (текущее поле) и перед сохранением по OK (все поля).
-// Количество 0 допустимо всегда (обнуление строки)
+// Количество 0 допустимо всегда (обнуление строки). Порядковый номер может быть пустым; если введен - положительный
+// и не занят другой строкой документа
 fieldError (TerminalDetailField f) = CASE
     WHEN f = TerminalDetailField.quantity AND NOT editQuantity()
         THEN 'Введите количество'
@@ -288,6 +303,12 @@ fieldError (TerminalDetailField f) = CASE
         THEN 'Заполните поле «' + fieldCaption(f) + '»'
     WHEN f = TerminalDetailField.field3 AND required(TerminalDetailField.field3, editedDetail()) AND NOT editField3()
         THEN 'Заполните поле «' + fieldCaption(f) + '»'
+    WHEN f = TerminalDetailField.number AND editNumber() < 1
+        THEN 'Порядковый номер должен быть положительным'
+    WHEN f = TerminalDetailField.number AND editNumber()
+            AND GROUP SUM 1 IF number(TerminalDocumentDetail x) = editNumber() AND x != editedDetail()
+                AND terminalDocument(x) = terminalDocument(editedDetail())
+        THEN 'Порядковый номер уже занят в документе'
     WHEN extraFieldError(f) THEN extraFieldError(f);
 
 // Первое по порядку запрашиваемое поле с ошибкой
@@ -297,6 +318,7 @@ errorField () = GROUP LAST TerminalDetailField f ORDER DESC order(f), f WHERE re
 clearEditedDetail () {
     editedDetail() <- NULL;
     currentField() <- NULL;
+    editNumber() <- NULL;
     editQuantity() <- NULL;
     editExtraQuantity() <- NULL;
     editPrice() <- NULL;
@@ -316,8 +338,9 @@ editSaved = DATA LOCAL BOOLEAN ();
 saveEditedDetail () {
     FOR TerminalDocumentDetail d = editedDetail() DO {
         editSaved() <- NULL;
-        NEWSESSION NESTED (editQuantity, editExtraQuantity, editPrice, editDate1, editDate2,
+        NEWSESSION NESTED (editNumber, editQuantity, editExtraQuantity, editPrice, editDate1, editDate2,
                            editField1, editField2, editField3, editSaved) {
+            IF requested(TerminalDetailField.number, d) THEN number(d) <- INTEGER(editNumber());
             IF requested(TerminalDetailField.quantity, d) THEN {
                 IF NOT ((OVERRIDE quantity(d), 0) = (OVERRIDE editQuantity(), 0)) THEN
                     dateTimeScan(d) <- currentDateTime();
@@ -428,14 +451,14 @@ editPreferences () = preferences(terminalDocumentType(editedDocument()));
 // входе в режим ADD - на сканах не пересчитывается
 documentSupplier 'Поставщик' = DATA LOCAL Stock ();
 
-// Последняя строка товара в документе
-documentDetail (TerminalDocument doc, Sku s) = GROUP LAST TerminalDocumentDetail d ORDER number(d), d
+// Последняя добавленная строка товара в документе (порядковый номер строки на порядок не влияет)
+documentDetail (TerminalDocument doc, Sku s) = GROUP LAST TerminalDocumentDetail d ORDER d
     WHERE terminalDocument(d) = doc AND sku(d) = s;
 
 // Товар в заказе-основании документа: те же строки заказа, что добавляются при создании документа по заказу
-inOrder (TerminalDocument doc, Sku s) = GROUP SUM 1 IF order(TerminalOrderDetail od) = terminalOrder(doc) AND sku(od) = s
+inOrder (TerminalDocument doc, Sku s) = GROUP SUM 1 IF order(TerminalOrderDetail od) = selectedTerminalOrder() AND sku(od) = s
     AND forNewDocument(od, terminalDocumentType(doc));
-orderQuantity (TerminalDocument doc, Sku s) = GROUP SUM orderQuantity(TerminalOrderDetail od) IF order(od) = terminalOrder(doc)
+orderQuantity (TerminalDocument doc, Sku s) = GROUP SUM orderQuantity(TerminalOrderDetail od) IF order(od) = selectedTerminalOrder()
     AND sku(od) = s AND forNewDocument(od, terminalDocumentType(doc));
 
 // Ошибка скана - сообщение под полем штрихкода (не модальное окно: лишнее касание при потоковом сканировании) и звук
@@ -488,8 +511,8 @@ processAddBarcode (STRING barcode) {
     }
     FOR TerminalDocument doc = editedDocument() DO {
         FOR Sku s = skuBarcode(STRING[15](packBarcode(barcode))) DO {
-            IF terminalOrder(doc) AND NOT inOrder(doc, s) AND banItemOutsideOrder(editPreferences()) THEN {
-                addError('Товара нет в заказе', barcode);
+            IF selectedTerminalOrder() AND NOT inOrder(doc, s) AND banItemOutsideOrder(editPreferences()) THEN {
+                addError('Товар отсутствует в заказе', barcode);
                 RETURN;
             }
             IF inOrder(doc, s) OR groupItems(editPreferences()) OR forceGroupItems(doc) THEN
@@ -527,10 +550,11 @@ processAddBarcode (STRING barcode) {
             NEWSESSION NESTED (addedDetail) {
                 NEW d = TerminalDocumentDetail {
                     terminalDocument(d) <- doc;
-                    number(d) <- (GROUP MAX number(TerminalDocumentDetail x) IF terminalDocument(x) = doc) (+) 1;
+                    // порядковый номер (number) не присваивается: если он запрашивается настройкой типа документа
+                    // (requestNPP), вводится в полях строки, иначе остается пустым
                     barcode(d) <- STRING[30](packBarcode(barcode));
                     sku(d) <- s;
-                    price(d) <- OVERRIDE (GROUP MAX overPrice(TerminalOrderDetail od) IF order(od) = terminalOrder(doc)
+                    price(d) <- OVERRIDE (GROUP MAX overPrice(TerminalOrderDetail od) IF order(od) = selectedTerminalOrder()
                                               AND sku(od) = s AND forNewDocument(od, terminalDocumentType(doc))),
                                          currentPriceInTerminal(s, stock(doc));
                     quantity(d) <- IF hasParsedQuantity(barcode) THEN parsedQuantity(barcode)
@@ -574,6 +598,8 @@ processScannedBarcode (STRING barcode) {
     IF screenMode() = TerminalDetailScreenMode.priceCheck THEN {
         processPriceCheckBarcode(barcode);
         focusAddBarcode();
+        IF priceCheckSku() THEN
+            afterPriceCheckBarcode(barcode);
     } ELSE
         processAddBarcode(barcode);
 }

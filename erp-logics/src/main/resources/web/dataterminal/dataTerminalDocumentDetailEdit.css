@@ -19,6 +19,74 @@ div.terminal-document-detail-edit > div.name {
     line-height: 1.2;
 }
 
+/* Наименование - не больше двух строк, длинное обрезается многоточием (как в карточке строки и товара,
+   dataTerminalDocumentDetails.css), во всех режимах экрана (EDIT, ADD, PRICE_CHECK) */
+div.terminal-document-detail-edit > div.name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
+
+/* Блок печати ценников (DataTerminalPriceTag.lsf): строки «подпись слева + значение до правого края». Подпись одной
+   ширины - значения строк начинаются на одной вертикали, поля типа ценника и принтера одинаковой ширины.
+   Между строками отступ полями: gap у flex WebView ТСД (Chrome 74) не поддерживается */
+.dt-price-tag > :not(:last-child) {
+    margin-bottom: 8px;
+}
+
+/* Подписи блока - один размер и цвет, колонка одной ширины - по самой широкой подписи («Количество ценников»
+   в Roboto Bold - 10.35em; 1rem на ТСД = 14px). Ширина в rem, а не в em - не зависит от шрифта самой подписи.
+   Зазор до значения - padding: отступы подписи задаёт платформа. Только собственные классы: селектор с классами
+   платформы (caption-panel-header) на устройстве не срабатывал */
+.dt-price-tag label.dt-price-tag-caption {
+    box-sizing: border-box;
+    width: 11.2rem;
+    padding-right: 8px;
+    font-size: inherit;
+    color: var(--standart-border-color);
+    font-weight: bold;
+}
+
+/* Количество ценников: [−] [1] [+] сразу после подписи. Число - как в поле количества позиции документа
+   (dt-edit-field-value: 2em, высота 48px). Кнопки - общего вида кнопок ТСД (классы btn custom-button ok задает
+   рендерер inputPriceTagQuantity), круглые по высоте поля. Селектор сильнее правила кнопок custom-button
+   (data-terminal.css) */
+.dt-price-tag .dt-price-tag-quantity {
+    display: flex;
+    justify-content: flex-start;
+    min-width: 0;
+}
+
+.dt-price-tag .dt-price-tag-quantity input {
+    box-sizing: border-box;
+    width: 52px;
+    height: 48px;
+    padding: 0 2px;
+    margin: 0 4px;
+    border: 1px solid var(--standart-border-color);
+    border-radius: 5px;
+    background: var(--main-background-color);
+    color: var(--main-font-color);
+    text-align: center;
+    font-size: 2em;
+}
+
+.dt-price-tag .dt-price-tag-quantity button.btn.custom-button.ok,
+.dt-price-tag .dt-price-tag-quantity button.btn.custom-button.ok:hover,
+.dt-price-tag .dt-price-tag-quantity button.btn.custom-button.ok:active {
+    box-sizing: border-box;
+    flex-shrink: 0;
+    width: 48px;
+    height: 48px;
+    min-height: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border-radius: 24px;
+    font-size: 2em;
+}
+
 /* Миниатюра товара справа под наименованием, штрихкод и номер поля обтекают ее слева.
    Размер рамки фиксирован: изображение вписывается в нее */
 div.terminal-document-detail-edit > img.sku-image {
@@ -73,14 +141,20 @@ div.terminal-document-detail-edit div:empty {
     display: none;
 }
 
-/* PRICE_CHECK: цена и остаток. Селекторы сильнее правила span карточки выше (серый мелкий текст) */
+/* PRICE_CHECK: цена и остаток в одной строке - остаток справа от цены; правее них, если у товара есть изображение,
+   миниатюра. Селекторы сильнее правила span карточки выше (серый мелкий текст) */
 div.terminal-document-detail-edit > div.price,
 div.terminal-document-detail-edit > div.balance {
+    display: inline-block;
     line-height: 1.2;
     white-space: nowrap;
 }
 
-/* Подписи одной ширины - значения цены и остатка стоят в одну колонку.
+div.terminal-document-detail-edit > div.balance {
+    margin-left: 16px;
+}
+
+/* Подписи одной ширины - значения цены и остатка отстоят от своих подписей одинаково.
    Размер подписи - шрифт карточки, размер значения задан отдельно (не через em родителя),
    поэтому подписи одинаковые при разном размере значений */
 div.terminal-document-detail-edit > div > span.label {
@@ -104,11 +178,6 @@ div.terminal-document-detail-edit > div.balance > span.value {
     margin-right: 0;
     font-size: 1.6em;
     color: var(--main-font-color);
-}
-
-div.terminal-document-detail-edit > div.info {
-    font-size: var(--standart-font-size);
-    color: var(--grey-font-color);
 }
 
 /* Поле ввода: подпись над значением, значение крупно */
@@ -296,6 +365,17 @@ div.dt-add-message.saved {
     background-color: var(--tool-background-color);
     color: var(--grey-font-color);
     font-size: var(--large-font-size);
+}
+
+/* «Ценники отправлены на печать» (PRICE_CHECK, DataTerminalPriceTag.lsf): подтверждение заметное, как плашка
+   ошибки, - залитая основным цветом, с белым жирным текстом (обычное «сохранено» сливается с фоном экрана) */
+div.dt-add-message.saved.dt-price-tag-sent {
+    padding: 12px 10px;
+    background-color: var(--positive-color);
+    color: var(--inverse-font-color);
+    font-size: var(--extra-large-font-size);
+    font-weight: bold;
+    text-align: center;
 }
 
 /* Поле ввода фиксированной высоты 48px - как кнопка «Далее» справа от него (и поле штрихкода в режиме ADD) */

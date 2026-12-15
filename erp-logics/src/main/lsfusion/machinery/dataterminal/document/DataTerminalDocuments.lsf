@@ -291,7 +291,7 @@ handbookSearch 'Поиск' = DATA LOCAL STRING[100] ();
 FORM askSelectHandbookValue 'Аналитика'
     OBJECTS h = TerminalHandbookType PANEL
     PROPERTIES READONLY header = dialogHeader('Выбор', name(h)) CUSTOM 'htmlText'
-    PROPERTIES() handbookSearch CUSTOM 'inputText'
+    PROPERTIES() handbookSearch CUSTOM 'inputTextFocused'
 
     OBJECTS s = STRING
     PROPERTIES READONLY htmlDetail = htmlDetail(h, s) CUSTOM 'htmlText'
@@ -331,10 +331,15 @@ selectHandbookValue (TerminalHandbookType h, STRING current) {
 }
 
 // Строки заказа для нового документа типа t: те же отборы, что при выгрузке заказов на ТСД (filterTerminal),
-// и только строки, у которых операция (vop) не задана или включает код типа документа
+// и только строки, у которых операция (vop) не задана или включает код типа документа, доступного пользователю.
+// Не через filterTerminal: его checkVop - агрегат по строке, и внутри агрегата countForNewDocument (фильтр
+// списка заказов) он становится вложенным, и SQL считает его по всем заказам склада, а не только по открытым.
+// Тип t известен, поэтому доступность проверяется прямо по нему
 forNewDocument (TerminalOrderDetail d, TerminalDocumentType t) =
-    filterTerminal(order(d), d, stock(currentEmployee()), currentEmployee())
-        AND (NOT vop(d, stock(currentEmployee())) OR isWordInCSV(id(t), vop(d, stock(currentEmployee()))));
+    filter(order(d), stock(currentEmployee())) AND checkUser(order(d), currentEmployee())
+    AND isOpened(order(d)) AND NOT skipFilterTerminal(d, currentEmployee())
+    AND (NOT vop(d, stock(currentEmployee()))
+        OR (notSkip(t, currentEmployee()) AND isWordInCSV(id(t), vop(d, stock(currentEmployee())))));
 countForNewDocument (TerminalOrder o, TerminalDocumentType t) = GROUP SUM 1 IF forNewDocument(TerminalOrderDetail d, t) AND order(d) = o;
 
 // Карточка заказа - как в списке заказов нативного приложения ТСД: поставщик (на ТСД - значение справочника
@@ -354,16 +359,36 @@ htmlDetail '' (TerminalOrder o, TerminalDocumentType t) = CONCAT '',
         '</div>',
     '</div>';
 
+// Диалог выбора заказа: поиск по номеру (без учета регистра)
+orderSearch 'Поиск' = DATA LOCAL STRING[100] ();
+
 FORM askSelectTerminalOrder 'Заказ'
     PROPERTIES READONLY header = dialogHeader('Выбор', 'Заказ') CUSTOM 'htmlText'
+    PROPERTIES() orderSearch CUSTOM 'inputTextFocused'
     OBJECTS t = TerminalDocumentType PANEL
     OBJECTS o = TerminalOrder
     PROPERTIES READONLY htmlDetail = htmlDetail(o, t) CUSTOM 'htmlText'
     PROPERTIES (o) READONLY date SHOWIF NULL
-    FILTERS countForNewDocument(o, t)
+    FILTERS countForNewDocument(o, t),
+            NOT orderSearch() OR isISubstring(number(o), orderSearch())
     ORDERS date(o) DESC
 ;
 @defSelectDialog(askSelectTerminalOrder, o);
+
+DESIGN askSelectTerminalOrder {
+    OBJECTS {
+        MOVE PROPERTY (orderSearch()) AFTER PROPERTY (header) {
+            captionVertical = TRUE;
+            class = 'input-single';
+            captionClass = 'input-single-caption';
+            valueClass = 'input-single-value';
+            placeholder = 'Номер';
+        }
+    }
+    // Фокус - в поиске: набранный с клавиатуры ТСД текст сразу фильтрует список, Enter выбирает текущую строку
+    PROPERTY (htmlDetail) { defaultComponent = FALSE; }
+    PROPERTY (orderSearch()) { defaultComponent = TRUE; }
+}
 
 // Новый документ: номер (обязательно), комментарий, аналитики по настройке типа документа,
 // заказ-основание (обязательно), если в настройках типа включен «Выбор заказа при создании документа» (isOrder)
@@ -394,6 +419,8 @@ selectNewDocumentHandbook2 () {
 // Выбор заказа: номер документа - номер заказа, поставщик заказа - в аналитику вида справочника, которым поставщики
 // заказов выгружаются на ТСД (terminalHandbookType, код - exportId + idSupplier, как в DefaultTerminalHandler.updateOrderTable)
 selectNewDocumentOrder () {
+    // поиск открывается пустым: диалог не владеет сессией (NOMANAGESESSION), набранный в нем текст переживает закрытие
+    orderSearch() <- NULL;
     DIALOG askSelectTerminalOrder OBJECTS t = newDocumentType(), o = newDocumentOrder() INPUT NOMANAGESESSION DO {
         newDocumentOrder() <- o;
         newDocumentNumber() <- number(o);
@@ -505,7 +532,8 @@ createTerminalDocument () {
                         ORDER sortTerminal(od), nameSku(od), od
                         NEW dd = TerminalDocumentDetail DO {
                         terminalDocument(dd) <- d;
-                        number(dd) <- (GROUP MAX number(TerminalDocumentDetail x) IF terminalDocument(x) = d) (+) 1;
+                        // порядковый номер строки не присваивается: если он запрашивается настройкой типа документа
+                        // (requestNPP), вводится на ТСД в полях строки, иначе остается пустым
                         barcode(dd) <- STRING[30](idBarcodeSku(od));
                         sku(dd) <- sku(od);
                         price(dd) <- overPrice(od);

@@ -1,0 +1,184 @@
+MODULE DataTerminalPriceTag;
+
+// Печать ценников в «Проверке цен» (режим PRICE_CHECK экрана строки документа, DataTerminalDocumentDetailEdit.lsf): под
+// карточкой отсканированного товара - количество ценников, тип ценника и принтер (аналитики 1 и 2 операции печати) и кнопка
+// «Печать». Настройки - общие с нативным ТСД (TerminalPreferences.lsf, группа TICKET): «Включить мобильную печать»,
+// «Код операции для ценника», «Запрос количества ценников для печати». «Печать» создает документ ТСД с одной позицией - как
+// документ, выгруженный нативным ТСД по кнопке печати (LsfObmen.unloadCennik), - и обрабатывает его как при приеме по сокету.
+// Прямая печать на мобильный принтер (Bluetooth, TCP) не поддерживается
+REQUIRE DataTerminalDocumentDetailEdit, TerminalHandler;
+
+NAMESPACE DataTerminal;
+
+// Настройки читаются так, как они уходят в нативное приложение (getTerminalPreferences): только включенные (enable),
+// да/нет - значением 'Yes'
+priceTagPrintEnabled () = preferenceAlias(Preference.TICKET_PRINT_ENABLE) = r'Yes';
+requestPriceTagQuantity () = preferenceAlias(Preference.TICKET_QUANTITY_REQUEST) = r'Yes';
+// Операция печати ценников - по коду («Код операции для ценника»)
+priceTagDocumentType () = terminalDocumentType(STRING[100](preferenceAlias(Preference.TICKET_VOP)));
+// Тип ценника - аналитика 1 операции, принтер - аналитика 2 (в нативном ТСД их списки - значения этих видов справочников)
+priceTagTypeHandbook () = terminalHandbookType1(priceTagDocumentType());
+priceTagPrinterHandbook () = terminalHandbookType2(priceTagDocumentType());
+
+// Блок печати: в PRICE_CHECK после скана найденного товара, при включенной мобильной печати и найденном коде операции
+showPriceTagPrint () = screenMode() = TerminalDetailScreenMode.priceCheck AND priceCheckSku()
+    AND priceTagPrintEnabled() AND priceTagDocumentType();
+
+// Количество ценников (вводится, если «Запрос количества ценников для печати»; иначе 1), тип ценника и принтер - коды
+// значений аналитик 1 и 2 операции (как idTerminalHandbookType1/2 документа). Тип и принтер запоминаются до конца сеанса
+// формы: NESTED - переживают CANCEL по «Назад» и APPLY в сессии формы. Количество вводится заново на каждый скан
+priceTagQuantity 'Количество ценников' = DATA LOCAL NUMERIC[14,3] ();
+priceTagType = DATA LOCAL NESTED STRING[100] ();
+priceTagPrinter = DATA LOCAL NESTED STRING[100] ();
+
+// Наименования в полях выбора: значение справочника (код, если значения нет среди загруженных)
+priceTagTypeName () = OVERRIDE handbookValue(priceTagTypeHandbook(), priceTagType()), priceTagType();
+priceTagPrinterName () = OVERRIDE handbookValue(priceTagPrinterHandbook(), priceTagPrinter()), priceTagPrinter();
+
+// Первое по наименованию значение справочника (в таком порядке список выбора): выбор по умолчанию, как первый пункт
+// списка в нативном ТСД
+firstHandbookValue (TerminalHandbookType h) = GROUP LAST STRING s ORDER DESC handbookValue(h, s), s WHERE handbookValue(h, s);
+
+// Выбор типа ценника и принтера - общий диалог выбора значения аналитики с поиском (selectHandbookValue,
+// DataTerminalDocuments.lsf)
+selectPriceTagType () {
+    selectHandbookValue(priceTagTypeHandbook(), priceTagType());
+    IF selectedHandbookValue() THEN priceTagType() <- selectedHandbookValue();
+}
+
+selectPriceTagPrinter () {
+    selectHandbookValue(priceTagPrinterHandbook(), priceTagPrinter());
+    IF selectedHandbookValue() THEN priceTagPrinter() <- selectedHandbookValue();
+}
+
+// созданный документ - чтобы после NEWSESSION узнать, что он сохранен
+priceTagDocumentCreated = DATA LOCAL NESTED BOOLEAN ();
+
+// Документ - как выгруженный нативным ТСД по кнопке печати (SAVE_DOCUMENT): номер - штрихкод, дата документа - время на ТСД,
+// тип - код операции, аналитики 1 и 2 - тип ценника и принтер; строка: штрихкод, количество ценников, цена товара на складе
+// сотрудника, номер 1. Обработка - как при приеме по сокету (DefaultTerminalHandler.importTerminalDocument,
+// TerminalTeamWork): process, затем APPLY; текст processMessage - ошибка, документ не сохраняется.
+// createdTerminal не заполняется: веб-ТСД не регистрируется как терминал. В отдельной сессии - изменения формы ТСД не применяются
+createPriceTagDocument (TerminalDocumentType t, STRING[100] ana1, STRING[100] ana2, Sku s, Stock st,
+                        STRING[30] barcode, NUMERIC[14,3] qty) {
+    priceTagDocumentCreated() <- NULL;
+    NEWSESSION {
+        NEW d = TerminalDocument {
+            title(d) <- barcode;
+            terminalDocumentType(d) <- t;
+            idTerminalHandbookType1(d) <- ana1;
+            idTerminalHandbookType2(d) <- ana2;
+            dateTimeTerminal(d) <- currentDateTime();
+            dataStock(d) <- st;
+            NEW dd = TerminalDocumentDetail {
+                terminalDocument(dd) <- d;
+                number(dd) <- 1;
+                barcode(dd) <- barcode;
+                sku(dd) <- s;
+                quantity(dd) <- qty;
+                price(dd) <- currentPriceInTerminal(s, st);
+                dateTimeScan(dd) <- currentDateTime();
+            }
+            processMessage() <- NULL;
+            process(d);
+            IF processMessage() THEN {
+                CANCEL;
+            } ELSE {
+                APPLY;
+                // успешный APPLY очищает локальные свойства сессии, поэтому признак ставится после него
+                IF NOT canceled() THEN
+                    priceTagDocumentCreated() <- TRUE;
+            }
+        }
+    }
+}
+
+// «Печать» - документ ценников отсканированного товара. Количество (если запрашивается) - целое от 1 до 99 (поле
+// на экране большее не принимает - inputPriceTagQuantity); тип ценника и принтер не проверяются, как в нативном ТСД
+// (у операции их виды справочников могут быть не заданы).
+// Ошибка обработки - текст processMessage; после успешного сохранения - сообщение под полем штрихкода и фокус в него
+printPriceTags () {
+    IF requestPriceTagQuantity() AND NOT priceTagQuantity() > 0 THEN {
+        message('<em>Не введено количество!</em>');
+        RETURN;
+    }
+    IF requestPriceTagQuantity() AND NOT (floor(priceTagQuantity()) = priceTagQuantity()) THEN {
+        message('<em>Количество ценников должно быть целым</em>');
+        RETURN;
+    }
+    IF requestPriceTagQuantity() AND priceTagQuantity() > 99 THEN {
+        message('<em>Количество ценников должно быть не больше 99</em>');
+        RETURN;
+    }
+    createPriceTagDocument(priceTagDocumentType(), priceTagType(), priceTagPrinter(), priceCheckSku(), priceCheckStock(),
+        priceCheckBarcode(), (OVERRIDE priceTagQuantity(), 1));
+    IF processMessage() THEN {
+        message('<em>' + processMessage() + '</em>');
+        RETURN;
+    }
+    IF NOT priceTagDocumentCreated() THEN
+        RETURN;
+    // подтверждение - заметная плашка (dt-price-tag-sent: залитая, белый жирный текст), а не серое «сохранено»
+    addMessage() <- '<div class="dt-add-message saved dt-price-tag-sent">Ценники отправлены на печать</div>';
+    focusAddBarcode();
+}
+
+// Количество можно изменить кнопками или вручную. Тип ценника и принтер - поля выбора (как аналитики
+// в «Новом документе»): значение вручную не вводится, касание поля открывает диалог выбора
+EXTEND FORM dataTerminalInternal
+    PROPERTIES dtPriceTagQuantity = priceTagQuantity() CUSTOM 'inputPriceTagQuantity'
+                   SHOWIF showPriceTagPrint() AND requestPriceTagQuantity(),
+             dtPriceTagType 'Формат' = priceTagTypeName()
+                   SHOWIF showPriceTagPrint() AND priceTagTypeHandbook() ON CHANGE selectPriceTagType(),
+             dtPriceTagPrinter 'Принтер' = priceTagPrinterName()
+                   SHOWIF showPriceTagPrint() AND priceTagPrinterHandbook() ON CHANGE selectPriceTagPrinter()
+;
+
+@defButtonCustom(printPriceTags, 'Печать', dataTerminalInternal, 'F6', ok);
+hidePrintPriceTagsDataTerminalInternal() += NOT showPriceTagPrint();
+
+DESIGN dataTerminalInternal {
+    terminalDocumentDetailEditOperation {
+        // Блок печати - под карточкой товара, над полями ввода. Каждая строка - подпись слева одной ширины
+        // (dt-price-tag-caption) и значение до правого края: количество с кнопками −/+, тип ценника и принтер -
+        // поля выбора (readonly-field-value, как аналитики в «Новом документе»). Строку растягивает align = STRETCH;
+        // alignCaptions = FALSE - строки раскладывает flex (панель «подпись + значение»), а не сетка общих подписей
+        NEW terminalDocumentDetailPriceTag BEFORE terminalDocumentDetailEditInput {
+            align = STRETCH;
+            alignCaptions = FALSE;
+            class = 'dt-price-tag';
+            MOVE PROPERTY (dtPriceTagQuantity) { align = STRETCH; captionClass = 'dt-price-tag-caption'; valueClass = 'dt-price-tag-quantity'; }
+            MOVE PROPERTY (dtPriceTagType) { align = STRETCH; changeOnSingleClick = TRUE; tag = ''; class = 'input-single'; captionClass = 'dt-price-tag-caption'; valueClass = 'readonly-field-value'; placeholder = 'Не выбрано'; }
+            MOVE PROPERTY (dtPriceTagPrinter) { align = STRETCH; changeOnSingleClick = TRUE; tag = ''; class = 'input-single'; captionClass = 'dt-price-tag-caption'; valueClass = 'readonly-field-value'; placeholder = 'Не выбрано'; }
+            MOVE PROPERTY (printPriceTags) { fill = 1; }
+        }
+    }
+}
+
+// После скана: количество по умолчанию - 1; справочники загружаются при необходимости,
+// если значения еще не выбраны, берутся первые. Фокус остается в поле штрихкода.
+afterPriceCheckBarcode (STRING barcode) + {
+    priceTagQuantity() <- NULL;
+    IF showPriceTagPrint() THEN {
+        IF requestPriceTagQuantity() THEN
+            priceTagQuantity() <- 1;
+        IF priceTagTypeHandbook() THEN {
+            IF NOT (GROUP SUM 1 IF handbookValue(priceTagTypeHandbook(), STRING s)) THEN
+                fillHandbookValues(priceTagTypeHandbook());
+            IF NOT handbookValue(priceTagTypeHandbook(), priceTagType()) THEN
+                priceTagType() <- STRING[100](firstHandbookValue(priceTagTypeHandbook()));
+        }
+        IF priceTagPrinterHandbook() THEN {
+            IF NOT (GROUP SUM 1 IF handbookValue(priceTagPrinterHandbook(), STRING s)) THEN
+                fillHandbookValues(priceTagPrinterHandbook());
+            IF NOT handbookValue(priceTagPrinterHandbook(), priceTagPrinter()) THEN
+                priceTagPrinter() <- STRING[100](firstHandbookValue(priceTagPrinterHandbook()));
+        }
+    }
+}
+
+// Код операции не найден (справочник типов документов ТСД) - сообщение при входе в «Проверку цен», как в нативном ТСД
+doMenuItemPriceCheck () + {
+    IF priceTagPrintEnabled() AND NOT priceTagDocumentType() THEN
+        message('<em>Код операции для ценника не найден</em>');
+}
