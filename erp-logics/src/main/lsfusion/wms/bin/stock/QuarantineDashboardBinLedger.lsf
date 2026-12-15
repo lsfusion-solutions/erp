@@ -59,6 +59,79 @@ createDisparity 'Изменение сортности' () {
     }
 }
 
+// перемещение партии в карантинную ячейку из ячейки вне карантина
+toQuarantine (BinLedger l) = active(l) AND quarantine(inBin(l)) AND outBin(l) AND NOT quarantine(outBin(l));
+
+// сколько партии поступило в карантинную ячейку q из ячейки s за вычетом возвратов в неё с момента f до момента t (не включая его)
+quarantineNet (Batch bt, Bin q, Bin s, DATETIME f, DATETIME t) =
+    (GROUP SUM quantity(BinLedger l) IF toQuarantine(l) AND batch(l) = bt AND inBin(l) = q AND outBin(l) = s
+        AND dateTime(l) >= f AND dateTime(l) < t) (-)
+    (GROUP SUM quantity(BinLedger l) IF active(l) AND batch(l) = bt AND outBin(l) = q AND inBin(l) = s AND NOT quarantine(s)
+        AND dateTime(l) >= f AND dateTime(l) < t);
+
+// строки заказа на возврат отмеченных партий из карантина: в ячейки, из которых партия поступила в карантин, теми же количествами;
+// партия, полученная в карантинной ячейке изменением сортности, возвращается в ячейки исходной партии;
+// если ячейки поступления не определены - всё количество в ячейку хранения, из которой товар последним поступил в карантинную ячейку
+fillQuarantineReturnDetails (UserBinOrder o) {
+    LOCAL qrMember = Batch (Batch, Bin); // партия цепочки на текущем шаге: сначала сама отмеченная, затем та, из которой она получена изменением сортности
+    LOCAL qrFrom = DATETIME (Batch, Bin); // с какого момента партия шага в ячейке
+    LOCAL qrTo = DATETIME (Batch, Bin); // до какого момента (не включая) партия шага в ячейке
+    LOCAL qrArrived = BOOLEAN (Batch, Bin); // партия шага поступила в ячейку из других ячеек - на ней цепочка заканчивается
+    LOCAL qrResolved = BOOLEAN (Batch, Bin); // цепочка дошла до поступления в ячейку - ячейки, из которых поступил товар, найдены
+    LOCAL qrStep = INTEGER (); // номер шага по цепочке (шагов не больше 5)
+    LOCAL qrSource = NUMERIC[16,5] (Batch, Bin, Bin); // сколько поступило в ячейку q из ячейки s за вычетом возвратов в неё, по всем партиям цепочки
+    LOCAL qrQuantity = NUMERIC[16,5] (Batch, Bin, Bin); // сколько вернуть из ячейки q в ячейку s; если ни для одной ячейки не задано - всё количество одной строкой в ячейку хранения
+    LOCAL qrSince = DATETIME (); // с какого момента искать поступления в карантинную ячейку: за 90 дней - дольше товар в карантине обычно не лежит
+
+    qrSince() <- subtractDay(currentDateTime(), 90);
+    qrMember(Batch bt, Bin q) <- bt IF in(bt, q);
+    qrTo(Batch bt, Bin q) <- 2040_01_01_00:00 IF in(bt, q);
+    qrResolved(Batch bt, Bin q) <- NULL;
+    qrSource(Batch bt, Bin q, Bin s) <- NULL;
+    qrStep() <- 0;
+    WHILE (GROUP SUM 1 IF qrMember(Batch bt, Bin q)) AND qrStep() < 5 DO {
+        // последнее поступление партии в карантинную ячейку, на момент которого её там не было; если оно раньше qrSince -
+        // ячейки поступления не определяются
+        qrFrom(Batch bt, Bin q) <- (GROUP MAX dateTime(BinLedger l) IF toQuarantine(l) AND batch(l) = qrMember(bt, q) AND inBin(l) = q
+            AND dateTime(l) >= qrSince() AND dateTime(l) < qrTo(bt, q)
+            AND NOT (balanceB(batch(l), q, dateTime(l)) > 0)) IF qrMember(bt, q);
+        qrArrived(Batch bt, Bin q) <- TRUE IF qrFrom(bt, q);
+        qrResolved(Batch bt, Bin q) <- TRUE WHERE qrArrived(bt, q);
+        // иначе - получение партии изменением сортности в этой ячейке: ячейки поступления берутся у исходной партии
+        qrFrom(Batch bt, Bin q) <- dateTime(disparityDetail(qrMember(bt, q)))
+            WHERE qrMember(bt, q) AND NOT qrArrived(bt, q) AND bin(disparityDetail(qrMember(bt, q))) = q;
+        qrSource(Batch bt, Bin q, Bin s) <- qrSource(bt, q, s) (+) quarantineNet(qrMember(bt, q), q, s, qrFrom(bt, q), qrTo(bt, q))
+            WHERE quarantineNet(qrMember(bt, q), q, s, qrFrom(bt, q), qrTo(bt, q));
+        qrTo(Batch bt, Bin q) <- qrFrom(bt, q) IF qrMember(bt, q) AND NOT qrArrived(bt, q);
+        qrMember(Batch bt, Bin q) <- batch(disparityDetail(qrMember(bt, q))) IF qrTo(bt, q);
+        qrStep() <- qrStep() + 1;
+    }
+
+    qrQuantity(Batch bt, Bin q, Bin s) <- qrSource(bt, q, s) IF qrSource(bt, q, s) > 0 AND qrResolved(bt, q)
+        AND NOT (GROUP SUM 1 IF qrSource(bt, q, Bin s1) < 0);
+    // только если поступления из ячеек дают весь остаток партии в карантинной ячейке
+    qrQuantity(Batch bt, Bin q, Bin s) <- NULL WHERE qrQuantity(bt, q, s)
+        AND NOT ((GROUP SUM qrQuantity(bt, q, Bin s1)) = currentBalance(bt, q));
+
+    FOR in(Batch bt, Bin bin) AND qrQuantity(bt, bin, Bin s) INLINE NEW d = UserBinOrderDetail DO {
+        userBinOrder(d) <- o;
+        sku(d) <- sku(bt);
+        batch(d) <- bt;
+        quantity(d) <- qrQuantity(bt, bin, s);
+        outBin(d) <- bin;
+        inBin(d) <- s;
+    }
+    FOR in(Batch bt, Bin bin) AND NOT (GROUP SUM 1 IF qrQuantity(bt, bin, Bin s)) INLINE NEW d = UserBinOrderDetail DO {
+        userBinOrder(d) <- o;
+        sku(d) <- sku(bt);
+        batch(d) <- bt;
+        quantity(d) <- currentBalance(bt, bin);
+        outBin(d) <- bin;
+        inBin(d) <- GROUP LAST outBin(BinLedger l) IF storage(outBin(l)) AND inBin(l) = bin AND sku(l) = sku(bt)
+            AND dateTime(l) >= qrSince() ORDER dateTime(l), l;
+    }
+}
+
 overQuarantineReturn ABSTRACT LIST (UserBinOrder);
 quarantineReturn 'Вернуть из карантина' () {
     NEWSESSION NESTED(in[Batch, Bin]) {
@@ -72,14 +145,7 @@ quarantineReturn 'Вернуть из карантина' () {
             date(o) <- currentDate();
             time(o) <- currentTime();
             overQuarantineReturn(o);
-            FOR in(Batch bt, Bin bin) NEW d = UserBinOrderDetail DO {
-                userBinOrder(d) <- o;
-                sku(d) <- sku(bt);
-                batch(d) <- bt;
-                quantity(d) <- currentBalance(bt, bin);
-                outBin(d) <- bin;
-                inBin(d) <- GROUP LAST outBin(BinLedger l) IF storage(outBin(l)) AND inBin(l)==bin AND sku(l)==sku(bt) ORDER dateTime(l), l;
-            }
+            fillQuarantineReturnDetails(o);
             SHOW userBinOrder OBJECTS o=o DOCKED MANAGESESSION;
             in(Batch bt, Bin bin) <- NULL;
         }
