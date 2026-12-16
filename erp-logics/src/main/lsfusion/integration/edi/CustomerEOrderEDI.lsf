@@ -93,3 +93,28 @@ WHEN SET (UserOrder o == eOrder(EOrderResponse od)) AND deliveryDateTime(od) AND
 }
 
 despatchAdviceDetail (UserOrderDetail d) = GROUP MAX EOrderDespatchAdviceDetail ed IF eOrder(orderDespatchAdvice(ed)) == order(d) AND sku(ed) == sku(d);
+
+inDeleteEOrder = DATA LOCAL BOOLEAN (EOrder);
+fillInDeleteEOrder ABSTRACT LIST ();
+
+fillInDeleteEOrder() + {
+    inDeleteEOrder(Purchase.UserOrder o) <- TRUE WHERE Order.inDelete(o);
+}
+
+Order.beforeDeleteOrders() + {
+    inDeleteEOrder(EOrder o) <- NULL WHERE inDeleteEOrder(o);
+    fillInDeleteEOrder();
+    IF (GROUP SUM 1 IF inDeleteEOrder(EOrder o)) THEN {
+        DELETE EOrderMessage m WHERE inDeleteEOrder(eOrder(m));
+
+        LOCAL inResponse = BOOLEAN (EOrderResponse);
+        inResponse(EOrderResponse r) <- TRUE WHERE inDeleteEOrder(eOrder(r));
+        DELETE EOrderResponseDetail d WHERE inResponse(orderResponse(d));
+        DELETE EOrderResponse r WHERE inResponse(r);
+
+        LOCAL inDespatch = BOOLEAN (EOrderDespatchAdvice);
+        inDespatch(EOrderDespatchAdvice a) <- TRUE WHERE inDeleteEOrder(eOrder(a));
+        DELETE EOrderDespatchAdviceDetail d WHERE inDespatch(orderDespatchAdvice(d));
+        DELETE EOrderDespatchAdvice a WHERE inDespatch(a);
+    }
+}

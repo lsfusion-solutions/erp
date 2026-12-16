@@ -160,6 +160,55 @@ DESIGN options { orders { MOVE PROPERTY(filterOrderInterval()); } }
 
 skipFilterOrderIntervalDateFrom = ABSTRACT BOOLEAN ();
 
+deleteOrdersDateTo 'Удалять заказы до даты' = DATA DATE ();
+deleteOrdersBatchSize 'Размер пачки удаления заказов' = DATA INTEGER ();
+deleteOrdersMaxBatches 'Макс. кол-во пачек удаления заказов' = DATA INTEGER ();
+deleteOrdersMaxMinutes 'Макс. время удаления заказов (мин.)' = DATA INTEGER ();
+
+inDelete = DATA LOCAL BOOLEAN (Order);
+skipDelete = ABSTRACT VALUE BOOLEAN (Order);
+skipDelete(Order o) += isOpened(o);
+
+beforeDeleteOrders ABSTRACT LIST ();
+deleteOrdersMaxTime = DATA LOCAL DATETIME ();
+overDeleteOrders ABSTRACT LIST (DATE);
+
+deleteOrders 'Удалить заказы до даты' (DATE dateTo) {
+    IF dateTo THEN {
+        deleteOrdersMaxTime() <- sumMinutes(currentDateTime(), LONG(deleteOrdersMaxMinutes())) IF deleteOrdersMaxMinutes() > 0;
+        TRY {
+            overDeleteOrders(dateTo);
+        } FINALLY {
+            deleteOrdersMaxTime() <- NULL;
+        }
+    }
+}
+
+deleteOrders 'Удалить заказы' () {
+    IF deleteOrdersDateTo() THEN {
+        deleteOrders(deleteOrdersDateTo());
+    } ELSE {
+        MESSAGE 'Не задана дата, до которой удалять заказы';
+    }
+} CONFIRM;
+
+EXTEND FORM options
+    PROPERTIES() deleteOrdersDateTo, deleteOrdersBatchSize, deleteOrdersMaxBatches, deleteOrdersMaxMinutes, deleteOrders
+;
+
+DESIGN options {
+    orders {
+        NEW deleteOrdersContainer {
+            caption = 'Удаление заказов';
+            MOVE PROPERTY(deleteOrdersDateTo());
+            MOVE PROPERTY(deleteOrdersBatchSize());
+            MOVE PROPERTY(deleteOrdersMaxBatches());
+            MOVE PROPERTY(deleteOrdersMaxMinutes());
+            MOVE PROPERTY(deleteOrders());
+        }
+    }
+}
+
 
 //----------------------------------------------- Заказ ---------------------------------------------------//
 
@@ -891,6 +940,83 @@ META defineOrder(sign, legalEntityProp, stockProp, supplierFilter, customerFilte
             }
         }
     } 
+
+    deleteOrders 'Удалить заказы'###sign (DATE dateTo) {
+        IF dateTo THEN {
+            LOCAL batchSize, maxBatches, batchCount, totalDeleted, deleted = INTEGER ();
+            LOCAL maxTime = DATETIME ();
+            LOCAL minDate = DATE ();
+
+            batchSize() <- OVERRIDE (deleteOrdersBatchSize() IF deleteOrdersBatchSize() > 0), 1000;
+            maxBatches() <- deleteOrdersMaxBatches() IF deleteOrdersMaxBatches() > 0;
+            maxTime() <- OVERRIDE deleteOrdersMaxTime(), (sumMinutes(currentDateTime(), LONG(deleteOrdersMaxMinutes())) IF deleteOrdersMaxMinutes() > 0);
+            batchCount() <- 0;
+            totalDeleted() <- 0;
+
+            logToFile('order', CONCAT ' ', 'Start deleteOrders'###sign, 'dateTo:', dateTo, 'batchSize:', batchSize(), 'maxBatches:', maxBatches(), 'maxTime:', maxTime());
+
+            WHILE TRUE DO {
+                IF maxBatches() AND batchCount() >= maxBatches() THEN BREAK;
+                // Лимит времени проверяется между пачками; начатая пачка выполняется целиком
+                IF maxTime() AND currentDateTime() >= maxTime() THEN BREAK;
+
+                deleted() <- NULL;
+                NEWSESSION NESTED (batchSize, minDate, deleted) {
+                    // setNoEventsInTransaction() отключает события NONULL DELETE, AGGR, WHEN и CONSTRAINT —
+                    // зависимые объекты должны обрабатываться через skipDelete или beforeDeleteOrders
+                    setNoEventsInTransaction();
+
+                    FOR UserOrder o IS UserOrder AND (NOT minDate() OR date(o) >= minDate()) AND date(o) < dateTo AND NOT Order.skipDelete(o) ORDER date(o), o TOP batchSize() DO
+                        Order.inDelete(o) <- TRUE;
+
+                    deleted() <- GROUP SUM 1 IF Order.inDelete(UserOrder o);
+                    IF deleted() THEN {
+                        minDate() <- GROUP MAX date(UserOrder o) IF Order.inDelete(o);
+                        Order.beforeDeleteOrders();
+                        DELETE UserOrderDetail d WHERE Order.inDelete(userOrder(d));
+                        DELETE UserOrder o WHERE Order.inDelete(o);
+                        APPLY NESTED (batchSize, minDate, deleted);
+                        IF canceled() THEN {
+                            logToFile('order', CONCAT ' ', 'Canceled deleteOrders'###sign, applyMessage());
+                            deleted() <- NULL;
+                        }
+                    }
+
+                    dropNoEventsInTransaction();
+                }
+
+                IF NOT deleted() THEN BREAK;
+
+                batchCount() <- batchCount() + 1;
+                totalDeleted() <- totalDeleted() + deleted();
+                logToFile('order', CONCAT ' ', 'deleteOrders'###sign, 'batch:', batchCount(), 'deleted:', deleted(), 'total:', totalDeleted(), 'curDate:', minDate());
+            }
+
+            logToFile('order', CONCAT ' ', 'Finish deleteOrders'###sign, 'batches:', batchCount(), 'totalDeleted:', totalDeleted());
+        }
+    }
+
+    deleteOrders 'Удалить заказы'###sign () {
+        IF deleteOrdersDateTo() THEN {
+            deleteOrders(deleteOrdersDateTo());
+        } ELSE {
+            MESSAGE 'Не задана дата, до которой удалять заказы';
+        }
+    } CONFIRM;
+
+    Order.overDeleteOrders(DATE dateTo) + {
+        deleteOrders(dateTo);
+    }
+
+    EXTEND FORM options
+        PROPERTIES NS##deleteOrders = deleteOrders()
+    ;
+
+    DESIGN options {
+        deleteOrdersContainer {
+            MOVE PROPERTY(NS##deleteOrders);
+        }
+    }
 END
 
 META deriveShipmentDate(dumb) 
