@@ -50,8 +50,10 @@ customSend(CashRegisterPriceTransactionLotDelete t) += WHEN t IS CashRegisterPri
 WHEN SETCHANGED (succeeded(CashRegisterPriceTransactionLotDelete t)) AND t IS CashRegisterPriceTransactionLotDelete AND countItems(t)
     DO deletedFromCash(Lot l) <- currentDateTime() WHERE in(t, l);
 
-idStoreSet(Lot l) = idStoreSet(groupCashRegister(GROUP LAST CashRegisterPriceTransactionLot t ORDER date(t) IF  in(t, l) AND succeeded(t)));
-toDeleteFromCash(Lot l, DATE d) = l IS Lot AND idStoreSet(l) AND NOT [GROUP SUM 1 IF currentBalance(l, Stock st)]()
+idStoreSet(Lot l) = idStoreSet(groupCashRegister(GROUP LAST CashRegisterPriceTransactionLot t ORDER date(t), t WHERE in(t, l) AND NOT (t IS CashRegisterPriceTransactionLotDelete))) MATERIALIZED;
+// без AND succeeded(t) чтобы не пересчитывалось при установке этого признака, а незагруженные обычно проверяют/удаляют 
+
+toDeleteFromCash(Lot l, DATE d) = isSecond(l) AND idStoreSet(l) AND NOT [GROUP SUM 1 IF currentBalance(l, Stock st)]()
     AND NOT [GROUP MAX date(SkuLedger s) IF signedQuantity(s, l)]() > subtract(d, defaultCycleDays()*2) AND NOT deletedFromCash(l)
     AND NOT toDate(cycle(l)) > subtract(currentDate(), defaultCycleDays()) AND NOT setAside(l) AND NOT fixedLotDashboardSku(l)
 ;
@@ -71,16 +73,34 @@ FORM lotsDeleteFromCash FORMEXTID 'goods-catalog'
 ;
 
 groupCashRegisterDeleteLots = DATA GroupCashRegister ();
+nameGroupCashRegisterDeleteLots 'Группа касс для отправки удаления марок (в Set удаляется назависимо от этого поля)' = name(groupCashRegisterDeleteLots());
 
-createBalanceMachineryPriceTransactionLotDelete 'Удалить марки' (DATE d) {
+EXTEND FORM integrationData
+    PROPERTIES() nameGroupCashRegisterDeleteLots
+;
+
+DESIGN integrationData {
+    set10 {
+        MOVE PROPERTY (nameGroupCashRegisterDeleteLots());
+    }
+}
+
+createBalanceMachineryPriceTransactionLotDelete 'Удалить марки в Set' (DATE d) {
     LOCAL message = TEXT();
     LOCAL sentSomething = BOOLEAN();
+    LOCAL toDeleteFromCash = BOOLEAN (Lot);
+    toDeleteFromCash(Lot l) <- toDeleteFromCash(l, d);
+
+    LOCAL index = INTEGER (Lot);
+    index(Lot l) <- PARTITION SUM 1 IF toDeleteFromCash(l) ORDER l;
+    toDeleteFromCash(Lot l) <- NULL WHERE index(l) > 250000; // ограничение со стороны Сета: 284 тыс. загружалось, 390 - нет
+    
     message() <- TEXT('Принято к удалению : \n');
-    IF groupCashRegisterDeleteLots()  AND (GROUP SUM 1 IF toDeleteFromCash(Lot l, d)) THEN
+    IF groupCashRegisterDeleteLots() AND (GROUP SUM 1 IF toDeleteFromCash(Lot l)) THEN
         NEW t = CashRegisterPriceTransactionLotDelete{
 
             groupCashRegister(t) <- groupCashRegisterDeleteLots();
-            in(t, Lot l) <- TRUE IF toDeleteFromCash(l, d);
+            in(t, Lot l) <- TRUE IF toDeleteFromCash(l);
             LOCAL countLots = INTEGER ();
             countLots() <- GROUP SUM 1 IF in(t, Lot l);
             message() <- message() + 'Запрос на удаление на дату'+ ' - ' + (OVERRIDE countLots() + ' марок.\n', ' ');
