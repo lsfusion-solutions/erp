@@ -32,11 +32,20 @@ FORM TTNInform2Reg FORMEXTID 'ns:Documents'
                          bottlingDate EXTID 'wbr=http://fsrar.ru/WEGAIS/TTNInformF2Reg:BottlingDate'
 ;
 
+skipProcessTTNInformF2Reg = DATA LOCAL BOOLEAN ();
+beforeProcessTTNInformF2Reg ABSTRACT LIST (InDoc);
+
 process (InDoc d) + {
     IF docType(d) = DocType.TTNInformF2Reg THEN {
         NEWSESSION {
             stringToFile(document(d));
             IMPORT TTNInform2Reg XML FROM resultFile();
+            
+            beforeProcessTTNInformF2Reg(d);
+            IF skipProcessTTNInformF2Reg() THEN {
+                APPLY;
+                RETURN;
+            }
             
             FOR WayBill b = wayBill(client(shipperClientRegId()), (CONCAT '/', identity(), WBNUMBER(), WBDate())) DO {
                 

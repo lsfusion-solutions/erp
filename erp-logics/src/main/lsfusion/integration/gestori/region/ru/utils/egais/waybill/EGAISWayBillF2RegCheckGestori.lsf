@@ -1,0 +1,126 @@
+MODULE EGAISWayBillF2RegCheckGestori;
+
+REQUIRE EGAISWayBillMarkCheckGestori, EGAISTTNInformF2RegGestori, EGAISPurchaseShipment, EGAISSaleReturnShipment;
+
+NAMESPACE EGAIS;
+
+INDEX consigneeF2Reg(WayBillPosition p);
+
+f2RegCheckLog 'Проверка справок Б получателя' = DATA TEXT (InDoc);
+f2RegCheckLog 'Повторные справки Б получателя' (WayBill w) = GROUP LAST f2RegCheckLog(InDoc d) ORDER d BY wayBill(d);
+
+// ---- ТТН не загружается, пока не получена «Информация по справке 2» ----
+
+wayBillKeyF2RegInfo 'Ключ ТТН' = DATA STRING (InDoc) INDEXED;
+
+fillWayBillKeysF2RegInfo () {
+    FOR toProcess(InDoc f) AND docType(f) = DocType.TTNInformF2Reg AND document(f) AND NOT wayBillKeyF2RegInfo(f) DO NEWSESSION {
+        TRY {
+            stringToFile(document(f));
+            IMPORT TTNInform2Reg XML FROM resultFile();
+            wayBillKeyF2RegInfo(f) <- CONCAT '/', shipperClientRegId(), identity(), WBNUMBER(), WBDate();
+            APPLY;
+        } CATCH
+            logToFile('egais', CONCAT ' ', 'Ошибка разбора документа «Информация по справке 2»', url(f), messageCaughtException());
+    }
+}
+
+beforeProcessWayBill (InDoc d) + {
+    LOCAL message = TEXT ();
+
+    IF NUMBER() AND NOT skipImport(DocType.TTNInformF2Reg)
+        AND NOT wayBill(client(shipperClientRegId()), (CONCAT '/', identity(), NUMBER(), date())) THEN {
+
+        fillWayBillKeysF2RegInfo();
+
+        LOCAL wayBillKey = STRING ();
+        wayBillKey() <- CONCAT '/', shipperClientRegId(), identity(), NUMBER(), toDateISO(date());
+
+        IF NOT (GROUP SUM 1 IF wayBillKeyF2RegInfo(InDoc f) = wayBillKey()) THEN
+            message() <- CONCAT ' ', 'ТТН', NUMBER(), 'от ' + toDateDDMMYY(date()), 'не загружена: ожидается документ «Информация по справке 2»';
+    }
+
+    IF message() AND NOT f2RegCheckLog(d) = message() THEN
+        logToFile('egais', message());
+
+    f2RegCheckLog(d) <- message();
+    IF message() THEN
+        skipProcessWayBill() <- TRUE;
+}
+
+// ---- Справка Б получателя уникальна для каждой зарегистрированной ТТН ----
+
+beforeProcessTTNInformF2Reg (InDoc d) + {
+    FOR WayBill b = wayBill(client(shipperClientRegId()), (CONCAT '/', identity(), WBNUMBER(), WBDate())) DO {
+        LOCAL message = TEXT ();
+        LOCAL found = WayBill (INTEGER);
+        found(INTEGER i) <- (GROUP MAX wayBill(WayBillPosition p) IF consigneeF2Reg(p) = f2Reg(informF2RegId(i)) AND NOT wayBill(p) = b)
+            WHERE informF2RegId(i);
+
+        IF (GROUP SUM 1 IF found(INTEGER i)) THEN
+            message() <- CONCAT '\n',
+                (CONCAT ' ', 'ТТН', numberDate(b), '- приёмка запрещена: справки Б получателя уже есть в других ТТН'),
+                (GROUP CONCAT (CONCAT ' ', informF2RegId(INTEGER i), '- ТТН', numberDate(found(i)), shortNameShipper(found(i))) IF found(i), '\n' ORDER i);
+
+        IF message() AND NOT f2RegCheckLog(d) = message() THEN
+            logToFile('egais', message());
+
+        f2RegCheckLog(d) <- message();
+        // рег. номер нужен для отправки отказа от ТТН
+        IF message() THEN {
+            wayBill(d) <- b;
+            regId(b) <- WBRegId();
+            skipProcessTTNInformF2Reg() <- TRUE;
+        }
+    }
+}
+
+// ---- Запрет приёмки ----
+
+messageF2RegCheck (WayBill w) = 'Приёмка ТТН запрещена: справки Б получателя уже есть в других ТТН. По этой ТТН можно отправить только отказ (ЕГАИС - ТТН - Отказ от ТТН)'
+    IF f2RegCheckLog(w);
+
+EGAISPurchase.overCheckProcess (Purchase.Invoice i) += messageF2RegCheck(EGAISPurchase.wayBill(i));
+EGAISPurchase.overCheckProcess (Purchase.Shipment s) += messageF2RegCheck(EGAISPurchase.wayBill(s));
+EGAISSaleReturn.overCheckProcess (SaleReturn.Invoice i) += messageF2RegCheck(EGAISSaleReturn.wayBill(i));
+EGAISSaleReturn.overCheckProcess (SaleReturn.Shipment s) += messageF2RegCheck(EGAISSaleReturn.wayBill(s));
+
+// ---- Формы ----
+
+EXTEND FORM inDocs
+    PROPERTIES(d) READONLY PANEL f2RegCheckLog
+
+    EXTEND FILTERGROUP filterProcessed
+        FILTER 'Проверка справок Б получателя' f2RegCheckLog(d)
+;
+
+DESIGN inDocs {
+    tabbedPane {
+        NEW f2RegCheck {
+            caption = 'Проверка справок Б получателя';
+            showIf = f2RegCheckLog(d);
+            fill = 1;
+            height = 1;
+            MOVE PROPERTY(f2RegCheckLog(d)) { caption = ''; autoSize = TRUE; captionVertical = TRUE; }
+        }
+    }
+}
+
+EXTEND FORM wayBills
+    PROPERTIES(w) READONLY PANEL f2RegCheckLog
+
+    FILTERGROUP f2RegCheck
+        FILTER 'Повторные справки Б получателя' f2RegCheckLog(w)
+;
+
+DESIGN wayBills {
+    tabbedPane {
+        NEW f2RegCheck {
+            caption = 'Повторные справки Б получателя';
+            showIf = f2RegCheckLog(w);
+            fill = 1;
+            height = 1;
+            MOVE PROPERTY(f2RegCheckLog(w)) { caption = ''; autoSize = TRUE; captionVertical = TRUE; }
+        }
+    }
+}
