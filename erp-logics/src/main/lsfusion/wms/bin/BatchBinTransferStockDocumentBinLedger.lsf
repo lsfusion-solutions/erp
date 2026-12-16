@@ -57,13 +57,17 @@ recalculateShipmentSum() + {
     }
 }
 
+isDepartmentClosed (UserBinTransferDetail detail) =
+    dateTime(detail) < documentsClosedDateTime(inDepartment(detail)) OR dateTime(detail) < documentsClosedDateTime(outDepartment(detail));
+isDepartmentClosed (UserBinTransfer o) = GROUP MAX isDepartmentClosed(UserBinTransferDetail d) BY userBinTransfer(d);
+
 recalculateShipmentSum() + {
     NEWSESSION {
         //восстанавливаем хронологию, что перемещение в отдел не может быть раньше завершения первой приёмки по партии
         LOCAL maxGRDateTime = DATETIME (UserBinTransfer);
         maxGRDateTime(UserBinTransfer o) <- [GROUP MAX GRDateTime(batch(UserBinTransferDetail d)) BY userBinTransfer(d)](o)
             WHERE date(o) >= (MAX documentsClosedDate(stock(o)), sum(currentDate(), -countDaysToRecalculate())) AND 
-                createStockDocumentBinLedger(operation(o));
+                createStockDocumentBinLedger(operation(o)) AND NOT isDepartmentClosed(o);
         FOR maxGRDateTime(UserBinTransfer o) > dateTime(o) INLINE DO {
             date(o) <- toDate(maxGRDateTime(o));
             time(o) <- toTime(maxGRDateTime(o));
@@ -76,7 +80,7 @@ needToRecalculateShipmentSum = ABSTRACT BOOLEAN (UserBinTransferDetail);
 recalculateShipmentSum() + {
     NEWSESSION {
         shipmentPrice(UserBinTransferDetail detail) <- prevAccountPriceA(batch(detail), stock(detail), dateTime(detail))
-            WHERE needToRecalculateShipmentSum(detail) AND batch(detail) AND
+            WHERE needToRecalculateShipmentSum(detail) AND batch(detail) AND NOT isDepartmentClosed(detail) AND
                 date(detail) >= MAX documentsClosedDate(stock(detail)), sum(currentDate(), -countDaysToRecalculate());
         APPLY;
     }
