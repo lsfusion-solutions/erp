@@ -11,8 +11,12 @@ GROUP sendDocument EXTID 'top:SendDocument' : body;
 GROUP getDocuments EXTID 'top:GetDocuments' : body;
 GROUP queryDocuments EXTID 'top:QueryDocuments' : body;
 GROUP confirmDocumentReceived EXTID 'top:ConfirmDocumentReceived' : body;
+
+soapNamespace = DATA LOCAL TEXT ();
+requestNamespace () = OVERRIDE soapNamespace(), (IF newNS() THEN 'http://softclub.by/' ELSE 'http://topby.by/');
+
 FORM receiveMessagesRequest
-    PROPERTIES ATTR = IF newNS() THEN 'http://softclub.by/' ELSE 'http://topby.by/' EXTID 'xmlns:top'
+    PROPERTIES ATTR = requestNamespace() EXTID 'xmlns:top'
     OBJECTS login = TEXT, password = TEXT
     PROPERTIES IN getDocuments VALUE(login) EXTID 'top:username', VALUE(password) EXTID 'top:password'
     FORMEXTID 'soapenv=http://schemas.xmlsoap.org/soap/envelope/:Envelope'
@@ -29,6 +33,8 @@ url 'Адрес сервиса' = ABSTRACT STRING[250] (SoapProfile) CHARWIDTH 4
 //общие параметры обмена, определяемые провайдером профиля
 provider = ABSTRACT STRING[100] (SoapProfile);
 newNS = ABSTRACT BOOLEAN (SoapProfile);
+//пространство имён исходящих SOAP-запросов (xmlns:top); если не задано — выбирается по newNS
+soapNamespace = ABSTRACT TEXT (SoapProfile);
 archiveDir = ABSTRACT STRING[100] (SoapProfile);
 disableConfirmation = ABSTRACT BOOLEAN (SoapProfile);
 //необработанные сообщения старше этого числа дней (пусто - 30) не повторяются автоматически и снимаются с очереди провайдера
@@ -132,7 +138,7 @@ registerEDIFiles (STRING[100] login, STRING[100] archiveDir, STRING[100] provide
 }
 
 FORM confirmDocument
-    PROPERTIES ATTR =IF newNS() THEN 'http://softclub.by/' ELSE 'http://topby.by/' EXTID 'xmlns:top'
+    PROPERTIES ATTR = requestNamespace() EXTID 'xmlns:top'
     OBJECTS login = TEXT, password = TEXT, documentId = TEXT
     PROPERTIES IN confirmDocumentReceived VALUE(login) EXTID 'top:username', VALUE(password) EXTID 'top:password', VALUE(documentId) EXTID 'top:documentId'
     FORMEXTID 'soapenv=http://schemas.xmlsoap.org/soap/envelope/:Envelope'
@@ -236,6 +242,7 @@ processEDIFileItem (EDIFile f, SoapProfile p, TEXT url, STRING[100] archiveDir, 
     receivedFileName(0) <- receivedFileName(f);
     countSignatures(0) <- countSignatures(f);
     newNS() <- newNS(p);
+    soapNamespace() <- soapNamespace(p);
 
     IF manual AND skipReason(f) THEN NEWSESSION {
         skipReason(f) <- NULL;
@@ -297,6 +304,8 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
     IF noArchiveDir() THEN RETURN;
     TRY {
         IF login AND password THEN {
+            IF soapProfile(login, provider) OR soapProfile(login) THEN
+                soapNamespace() <- soapNamespace(OVERRIDE soapProfile(login, provider), soapProfile(login));
             LOCAL xml = XMLFILE();
             EXPORT receiveMessagesRequest OBJECTS login = login, password = password XML TO xml;
             sendRequestEDI(url, xml());
@@ -306,13 +315,25 @@ receiveMessages (STRING[100] login, STRING[100] password, TEXT url, STRING[100] 
                 logToFile('edi', provider + ' (' + login + ') ReceiveMessages: ' + requestError());
                 MESSAGE provider + ' (' + login + ') Сообщения не получены: ' + requestError() NOWAIT;
             } ELSE {
-                IF newNS() THEN {
-                    IMPORT XML ROOT 'Data' FROM sendRequestEDIResponse() TO data = '=DocumentDataSis:Data', id = '=DocumentDataSis:Id', documentType = '=DocumentDataSis:DocumentType', documentDate = '=DocumentDataSis:DocumentDate';
-                } ELSE {
-                    LOCAL documentDateStr = STRING (INTEGER);
-                    IMPORT XML ROOT 'Data' FROM sendRequestEDIResponse() TO data = 'Data', id = 'Id', documentType = 'DocumentType', documentDateStr = 'DocumentDate';
-                    //ЭДиН отдаёт DocumentDate в UTC ('...Z'); через ZDATETIME переводим в локальное время сервера, как в REST-проходе
-                    documentDate(INTEGER i) <- DATETIME(ZDATETIME(documentDateStr(i))) IF trim(documentDateStr(i)) != '';
+                id(INTEGER i) <- NULL;
+                documentType(INTEGER i) <- NULL;
+                documentDate(INTEGER i) <- NULL;
+                data(INTEGER i) <- NULL;
+                TRY {
+                    IF newNS() THEN {
+                        IMPORT XML ROOT 'Data' FROM sendRequestEDIResponse() TO data = '=DocumentDataSis:Data', id = '=DocumentDataSis:Id', documentType = '=DocumentDataSis:DocumentType', documentDate = '=DocumentDataSis:DocumentDate';
+                    } ELSE {
+                        LOCAL documentDateStr = STRING (INTEGER);
+                        IMPORT XML ROOT 'Data' FROM sendRequestEDIResponse() TO data = 'Data', id = 'Id', documentType = 'DocumentType', documentDateStr = 'DocumentDate';
+                        //ЭДиН отдаёт DocumentDate в UTC ('...Z'); через ZDATETIME переводим в локальное время сервера, как в REST-проходе
+                        documentDate(INTEGER i) <- DATETIME(ZDATETIME(documentDateStr(i))) IF trim(documentDateStr(i)) != '';
+                    }
+                } CATCH {
+                    //в WSDL с minOccurs="0" у элемента Data при пустой очереди тег Data в ответе может отсутствовать
+                    IF isSubstring(messageCaughtException(), 'root node Data not found') THEN
+                        logToFile('edi', provider + ' (' + login + ') ReceiveMessages: ' + messageCaughtException());
+                    ELSE
+                        throwException(messageCaughtException());
                 }
                 //остаются от предыдущего приёма в том же действии (REST-проход ЭДиН, другой профиль) под чужими номерами строк
                 receivedFileName(INTEGER i) <- NULL;
@@ -373,7 +394,7 @@ processEDIFile 'Обработать' (EDIFile f) {
 } CONFIRM TOOLBAR;
 
 FORM queryDocuments
-    PROPERTIES ATTR = IF newNS() THEN 'http://softclub.by/' ELSE 'http://topby.by/' EXTID 'xmlns:top'
+    PROPERTIES ATTR = requestNamespace() EXTID 'xmlns:top'
     OBJECTS login = TEXT, password = TEXT
     PROPERTIES IN queryDocuments VALUE(login) EXTID 'top:username', VALUE(password) EXTID 'top:password'
     FORMEXTID 'soapenv=http://schemas.xmlsoap.org/soap/envelope/:Envelope'
@@ -475,7 +496,7 @@ envelopeDocumentType = DATA LOCAL NESTED STRING[13]();
 envelopeContent = DATA LOCAL NESTED TEXT();
 
 FORM envelope
-    PROPERTIES ATTR =IF newNS() THEN 'http://softclub.by/' ELSE 'http://topby.by/' EXTID 'xmlns:top'
+    PROPERTIES ATTR = requestNamespace() EXTID 'xmlns:top'
     PROPERTIES IN sendDocument envelopeLogin() EXTID 'top:username',
                                envelopePassword() EXTID 'top:password',
                                envelopeFilename() EXTID 'top:filename',
