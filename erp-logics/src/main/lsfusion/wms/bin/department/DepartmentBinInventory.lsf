@@ -1,7 +1,7 @@
 MODULE DepartmentBinInventory;
 
 REQUIRE DepartmentBin, BinInventoryBinLedger, Inventory, BinInventoryBinSkuLedger, StockDocumentBinLedger, 
-        DepartmentBinLedger, BinInventoryBatchBinLedger;
+        DepartmentBinLedger, BinInventoryBatchBinLedger, PriceListLedgerAccount;
 
 NAMESPACE BinInventory;
 
@@ -373,6 +373,16 @@ WHEN SET(isPosted(BinInventory i)) DO {
         documentsClosedDateTime(department(i)) <- dateTime(i);
     } 
 }
+
+ledgerAccountPrice (PriceListLedger l, Batch b, Stock s) = price(l, SystemLedgerPriceListType.accountPriceListType, s, b);
+ledgerAccountDateTime (PriceListLedger l, Stock s) = fromDateTime(l, SystemLedgerPriceListType.accountPriceListType, s);
+
+CONSTRAINT (CHANGED(ledgerAccountPrice(PriceListLedger l, Batch b, Stock s)) OR CHANGED(ledgerAccountDateTime(l, s)))
+    AND (in(l, b) OR PREV(in(l, b)))
+    AND stock(Department d) == s AND PREV(countLedger(b, d))
+    AND (ledgerAccountDateTime(l, s) < documentsClosedDateTime(d) OR PREV(ledgerAccountDateTime(l, s)) < documentsClosedDateTime(d))
+    AND NOT allowChangeStockDocumentClosed(currentUser())
+    MESSAGE 'Запрещено изменять учётную цену партии до даты закрытия отдела, по которому было её движение';
 
 WHEN CHANGED(department(BinInventory o)) AND o IS BinInventory AND NOT SET(o IS BinInventory) AND NOT disableDocumentLog()  DO {
     NEW d = BinInventoryLog {
