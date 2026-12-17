@@ -190,27 +190,36 @@ CONSTRAINT CHANGED(importType(UserInvoice invoice)) AND (customerStock(invoice) 
 CONSTRAINT importType(UserInvoice invoice) AND (operation(invoice) != autoImportOperation(importType(invoice))) AND
    (CHANGED(importType(invoice)) OR CHANGED(operation(invoice))) MESSAGE 'У накладной и типа импорта не совпадают операции';    
 
-//при автоматическом импорте из почты вложение разбирает только первый подошедший тип импорта,
-//поэтому у типов импорта с одним e-mail аккаунтом и типом файла (или без него у обоих) не должно быть одинаковых адресов отправителей
+//Вложение из почты загружает тот тип импорта, который возьмёт его первым. Следующий подходящий тип получит вложение, только если загрузка закончилась ошибкой.
+//Одинаковые адреса отправителей не запрещены: поставщик может присылать файлы разной структуры, и тогда на один адрес нужны два типа импорта.
 autoImportSender 'Адрес отправителя' (ImportType i, INTEGER n) =
     lower(trim(getWord(autoImportEmail(i), ';', n)))
     IF iterate(n, 1, wordCount(autoImportEmail(i), ';')) AND length(trim(getWord(autoImportEmail(i), ';', n))) > 0;
 
-sameSender 'Совпадает адрес отправителя' (ImportType i, ImportType t, INTEGER n) =
-    (CHANGED(autoImport(i)) OR CHANGED(autoImportEmail(i)) OR CHANGED(autoImportAccount(i)) OR CHANGED(fileExtension(i))) AND
-    autoImport(i) AND
-    autoImport(t) AND t != i AND autoImportAccount(t) = autoImportAccount(i) AND
-    (fileExtension(t) = fileExtension(i) OR (NOT fileExtension(i) AND NOT fileExtension(t))) AND
-    (GROUP MAX 1 IF autoImportSender(t, INTEGER m) = autoImportSender(i, n));
+//В адресе отправителя можно указать маску, например *@firma.by
+autoImportSenderPattern 'Маска адреса отправителя' (ImportType i, INTEGER n) =
+    replace(replace(autoImportSender(i, n), '_', '\\_'), '*', '%');
+
+//Файлы CSV и TXT импорт разбирает одинаково, поэтому для проверки это один тип файла
+sameSender 'Совпадает адрес отправителя' (ImportType i, ImportType t, INTEGER n, INTEGER m) =
+    autoImport(i) AND autoImport(t) AND t != i AND autoImportAccount(t) = autoImportAccount(i) AND
+    (fileExtension(t) = fileExtension(i) OR (showSeparator(t) AND showSeparator(i))) AND
+    (autoImportSender(i, n) LIKE autoImportSenderPattern(t, m) OR autoImportSender(t, m) LIKE autoImportSenderPattern(i, n));
 
 autoImportTypeName 'Тип импорта' (ImportType i) = OVERRIDE (name(i) IF length(trim(name(i))) > 0), '(тип импорта без названия)';
 
-CONSTRAINT sameSender(ImportType i, ImportType t, INTEGER n)
-   MESSAGE 'Включён автоматический импорт: у типов импорта с одним e-mail аккаунтом и типом файла указан одинаковый адрес отправителя:\n' +
-      (GROUP CONCAT (CONCAT '', autoImportTypeName(ImportType i), ' — адрес отправителя ',
-            autoImportSender(i, INTEGER n), ' совпадает с ', autoImportTypeName(ImportType t), ';')
-         IF sameSender(i, t, n), '\n'
-         ORDER autoImportTypeName(i), autoImportTypeName(t), n);
+EXTEND FORM importType
+    EVENTS ON APPLY BEFORE {
+        IF (CHANGED(autoImport(i)) OR CHANGED(autoImportEmail(i)) OR CHANGED(autoImportAccount(i)) OR CHANGED(fileExtension(i))) AND
+           (GROUP MAX 1 IF sameSender(i, ImportType t, INTEGER n, INTEGER m)) THEN
+            MESSAGE 'Эти адреса отправителей указаны и в других типах импорта с тем же e-mail аккаунтом и типом файла:\n' +
+                (GROUP CONCAT ((CONCAT '', autoImportSender(i, INTEGER n), ' — ', autoImportTypeName(ImportType t),
+                        (' (' + autoImportSender(t, INTEGER m) + ')' IF autoImportSender(t, m) != autoImportSender(i, n)))
+                    IF sameSender(i, t, n, m)), '\n'
+                 ORDER n, autoImportTypeName(t), t, m) +
+                '\nВложение загрузит тот тип импорта, который возьмёт его первым. Остальные получат его, только если загрузка закончится ошибкой.';
+    }
+;
 
 overCopy (ImportType i, ImportType t) + {
     completeIdItemAsEAN(i) <- completeIdItemAsEAN(t);
