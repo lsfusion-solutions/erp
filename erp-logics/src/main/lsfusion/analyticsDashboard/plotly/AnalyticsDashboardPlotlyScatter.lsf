@@ -27,6 +27,7 @@ opacity 'Непрозрачность [0.0 - 1.0]' = DATA NUMERIC[4,1] (ScatterT
 
 showKey 'Отображать ключ' = DATA BOOLEAN (ScatterTrace);
 showValue 'Отображать значение' = DATA BOOLEAN (ScatterTrace);
+valueFormat 'Формат значения' = DATA STRING (ScatterTrace); //d3-format
 
 name 'Наименование' = DATA STRING (Scatter) NONULL IN id CHARWIDTH 50;
 note 'Примечание' = DATA TEXT (Scatter);
@@ -43,6 +44,19 @@ horizontal 'Горизонтальная' = DATA BOOLEAN (Scatter);
 
 value 'Значение' = DATA NUMERIC (ScatterTrace, STRING);
 text 'Текст' (ScatterTrace bt, STRING key) = CONCAT ' / ', key IF showKey(bt) AND value(bt, key), trim(value(bt, key)) IF showValue(bt);
+
+// подпись на диаграмме по формату значения
+valueVar (ScatterTrace bt) = IF horizontal(scatter(bt)) THEN 'x' ELSE 'y';
+keyVar (ScatterTrace bt) = IF horizontal(scatter(bt)) THEN 'y' ELSE 'x';
+
+valueTemplate (ScatterTrace bt) = CONCAT ' / ',
+    (CONCAT '', '%\{', keyVar(bt), '\}') IF showKey(bt) AND valueFormat(bt),
+    (CONCAT '', '%\{', valueVar(bt), ':', valueFormat(bt), '\}') IF showValue(bt) AND valueFormat(bt);
+// подсказка
+hoverTemplate (ScatterTrace bt) = (CONCAT '',
+    (CONCAT '', '(%\{', keyVar(bt), '\}, %\{', valueVar(bt), ':', valueFormat(bt), '\})') IF NOT horizontal(scatter(bt)),
+    (CONCAT '', '(%\{', valueVar(bt), ':', valueFormat(bt), '\}, %\{', keyVar(bt), '\})') IF horizontal(scatter(bt)),
+    '<extra>%\{fullData.name\}</extra>') IF valueFormat(bt);
 order 'Порядок' (ScatterTrace bt, STRING key) = DATA INTEGER;
 
 traceModeLines 'Линии' = DATA BOOLEAN (ScatterTrace);
@@ -62,6 +76,8 @@ trace (ScatterTrace bt) = JSON FROM
     name = name(bt),
     base = base(bt),
     text = traceText(bt),
+    texttemplate = valueTemplate(bt),
+    hovertemplate = hoverTemplate(bt),
     marker = traceMarker(bt),
     type = 'scatter' IF bt IS ScatterTrace,
     orientation = 'h' IF horizontal(scatter(bt)),
@@ -99,7 +115,7 @@ FORM scatter 'График'
     PROPERTIES value(scatter) CUSTOM 'singleTile'
 
     OBJECTS barTrace 'Показатели' = ScatterTrace
-    PROPERTIES (barTrace) id, name, base, showKey, showValue, color, opacity, traceModeLines, traceModeMarkers, traceModeText, NEW, DELETE
+    PROPERTIES (barTrace) id, name, base, showKey, showValue, valueFormat, color, opacity, traceModeLines, traceModeMarkers, traceModeText, NEW, DELETE
     FILTERS scatter(barTrace) = scatter
 
     OBJECTS key 'Данные' = STRING
@@ -231,6 +247,7 @@ copy 'Копировать' (Scatter old) {
             showKey(scatterTrace) <- showKey(oldScatterTrace);
             showValue(scatterTrace) <- showValue(oldScatterTrace);
             showValue(scatterTrace) <- showValue(oldScatterTrace);
+            valueFormat(scatterTrace) <- valueFormat(oldScatterTrace);
             color(scatterTrace) <- color(oldScatterTrace);
             opacity(scatterTrace) <- opacity(oldScatterTrace);
             traceModeLines(scatterTrace) <- traceModeLines(oldScatterTrace);

@@ -29,9 +29,11 @@ gaugeBarColor 'Цвет шкалы' = DATA COLOR (Indicator);
 // data -> gauge -> axis
 minValue 'min' = DATA NUMERIC(Indicator);
 maxValue 'max' = DATA NUMERIC(Indicator);
+value 'Значение' = DATA NUMERIC (Indicator);
 
 gaugeAxisRangeMin 'min' (Indicator p) = OVERRIDE minValue(p), 0.0 IF p IS Indicator;
-gaugeAxisRangeMax 'max' (Indicator p) = maxValue(p);
+// без max верх шкалы
+gaugeAxisRangeMax 'max' (Indicator p) = OVERRIDE maxValue(p), 1.5 * value(p), 1.0;
 
 gaugeAxisRange (Indicator p, INTEGER i) = CASE
     WHEN p IS Indicator AND i = 1 THEN gaugeAxisRangeMin(p)
@@ -77,8 +79,6 @@ delta (Indicator p) = JSON FROM
     valueformat = (OVERRIDE deltaValueFormatPercent(p), deltaValueFormat(p)),
     relative = deltaPercent(p) IF deltaPercent(p);
 
-value 'Значение' = DATA NUMERIC (Indicator);
-
 gaugeStepColorBelow 'Цвет шкалы ниже целевого' = DATA COLOR (Indicator);
 gaugeStepColorAbove 'Цвет шкалы выше целевого' = DATA COLOR (Indicator);
 gaugeBackgroundStepColorBelow 'Цвет фона ниже целевого' = DATA COLOR (Indicator);
@@ -97,13 +97,14 @@ gaugeBackgroundStepBelow (Indicator p) = JSON FROM
     range = pair(gaugeAxisRangeMin(p), deltaReference(p)) IF gaugeBackgroundStepVisibleBelow(p);
 
 // фон выше целевого значения
-gaugeBackgroundStepVisibleAbove (Indicator p) = gaugeBackgroundStepColorAbove(p) AND maxValue(p) >= deltaReference(p);
+gaugeBackgroundStepVisibleAbove (Indicator p) = gaugeBackgroundStepColorAbove(p) AND gaugeAxisRangeMax(p) >= deltaReference(p);
 gaugeBackgroundStepAbove (Indicator p) = JSON FROM
     color = rgbString(gaugeBackgroundStepColorAbove(p)) IF gaugeBackgroundStepVisibleAbove(p),
-    range = pair(deltaReference(p), maxValue(p)) IF gaugeBackgroundStepVisibleAbove(p);
+    range = pair(deltaReference(p), gaugeAxisRangeMax(p)) IF gaugeBackgroundStepVisibleAbove(p);
 
 // одним массивом
-gaugeBackgroundSteps (Indicator p) = pair(gaugeBackgroundStepBelow(p), gaugeBackgroundStepAbove(p));
+gaugeBackgroundStep (Indicator p, INTEGER i) = (OVERRIDE gaugeBackgroundStepBelow(p) IF i = 1, gaugeBackgroundStepAbove(p) IF i = 2);
+gaugeBackgroundSteps (Indicator p) = JSON FROM value = gaugeBackgroundStep(p, INTEGER i);
 
 gaugeThreshold (Indicator p) = JSON FROM
     value = deltaReference(p) IF deltaReference(p),
