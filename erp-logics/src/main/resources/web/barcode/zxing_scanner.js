@@ -60,6 +60,15 @@ function setValue(str, controller){
 }
 
 
+// zxing_reader.wasm is loaded by onWebClientInit as a static file: its url is in lsfFiles under the resource's path
+function zxingFile(path, scriptDirectory) {
+    var files = window.lsfFiles || {};
+    for (var name in files)
+        if (name === path || name.endsWith('/' + path))
+            return files[name];
+    return scriptDirectory + path;
+}
+
 function barcodeRender() {
     return {
         render: function (element) {
@@ -100,7 +109,7 @@ function barcodeRender() {
 
         update: function (element, controller) {
             if(!zxing){
-                ZXing().then(function(value) {
+                ZXing({locateFile: zxingFile}).then(function(value) {
                     zxing = value;
                 });
             }
