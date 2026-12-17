@@ -110,7 +110,7 @@ public class EVATActiveXHandler {
                             result = Arrays.asList(evat, "Accepted", false);
                         } else {
                             logger.info(String.format("EVAT %s: SignAndSend. Ticket is not accepted", number));
-                            Variant err = Dispatch.call(service, "LastError");
+                            String err = Dispatch.call(service, "LastError").getString();
                             logger.info(err);
                             result = Arrays.asList(evat, err, true);
                         }
@@ -121,7 +121,7 @@ public class EVATActiveXHandler {
                 //}
             }
             if (result == null) {
-                Variant err = Dispatch.call(service, "LastError");
+                String err = Dispatch.call(service, "LastError").getString();
                 logger.info(err);
                 result = Arrays.asList(evat, err, true);
             }
