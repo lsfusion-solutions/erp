@@ -14,7 +14,7 @@ overSelectedBinsByPickingGroups(InventoryScope is, BinInventory i) + {
     WHEN is == InventoryScope.byPickingGroups THEN {
         in(Batch batch) <- TRUE WHERE in(pickingGroup(sku(batch)));
         in(Batch batch, Bin bin) <- TRUE WHERE currentBalance(batch, bin) AND in(batch) AND extraOutBinFilter(bin, i);
-        FOR in(PickingGroup pg) AND (GROUP MAX in(Batch batch, Bin bin)) INLINE DO {
+        FOR in(PickingGroup pg) AND (GROUP MAX in(Batch batch, Bin bin) IF pickingGroup(sku(batch)) == pg) INLINE DO {
             needCreateListBinInventory(id(pg)) <- TRUE;
         }
     }

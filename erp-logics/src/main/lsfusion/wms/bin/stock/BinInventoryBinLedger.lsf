@@ -662,6 +662,7 @@ useCustomFillListBinInventory = ABSTRACT BOOLEAN ();
 customFillListBinInventory ABSTRACT (ListBinInventory, INTEGER);
 
 needCreateListBinInventory = DATA LOCAL BOOLEAN (INTEGER);
+countNeedCreateListBinInventory = GROUP SUM 1 IF needCreateListBinInventory(INTEGER i);
 in = DATA LOCAL BOOLEAN (Sku, Bin);
 dataIdPartition = ABSTRACT INTEGER (Sku);
 idPartition (Sku sku) = OVERRIDE dataIdPartition(sku), 0;
@@ -672,7 +673,7 @@ fillOutListBinInventoryDetail(ListBinInventory li, INTEGER idPartition) {
     IF useCustomFillListBinInventory() THEN {
         customFillListBinInventory(li, idPartition);
     } ELSE {
-        FOR in(Sku sku, Bin bin) AND idPartition(sku)==idPartition ORDER order(bin) INLINE NEW olid = OutListBinInventoryDetail DO {
+        FOR in(Sku sku, Bin bin) AND (idPartition(sku)==idPartition OR countNeedCreateListBinInventory() == 1) ORDER order(bin) INLINE NEW olid = OutListBinInventoryDetail DO {
             listBinInventory(olid) <- li;
             include(bin, li) <- TRUE;
             sku(olid) <- sku;
