@@ -582,13 +582,23 @@ DESIGN invoices {
         NEW MNS {
             caption = 'Отправка в МНС';
 
-            horizontal = TRUE;
-            MOVE BOX(id);
-            NEW importDocDetailMNS {
+            NEW mnsToolbar {
+                horizontal = TRUE;
+                MOVE PROPERTY(importDocMNS(i));
+                MOVE PROPERTY(correctingImportDocMNS(i));
+            }
+
+            NEW mnsDocuments {
+                horizontal = TRUE;
                 fill = 1;
 
-                MOVE BOX(idd);
-                MOVE BOX(lidd);
+                MOVE BOX(id);
+                NEW importDocDetailMNS {
+                    fill = 1;
+
+                    MOVE BOX(idd);
+                    MOVE BOX(lidd);
+                }
             }
         }
     }
@@ -603,3 +613,59 @@ deliveryNotePrevLineID (UserInvoiceDetail d) += index(lastImportDocDetailMNS(d))
 lineItemQuantitySPT (UserInvoiceDetail d) += trackingUOMCustomsGroup(lastImportDocDetailMNS(d)); // записываем для инфо, но при расходе отображаем из ТН ВЭДа из карточки товара
 quantityDespatchedSPT (UserInvoiceDetail d) += NUMERIC[12,5](quantityInvoiceDetail(lastImportDocDetailMNS(d)));// записываем для инфо, но при расходе кол-во рассчитываем свое исходя из ед изм СПТ
 lineItemPriceSPT (UserInvoiceDetail d) += NUMERIC[12,2](priceInvoiceDetail(lastImportDocDetailMNS(d)));// записываем для инфо, но при расходе цену рассчитываем свою исходя из ед изм СПТ
+
+exportImportDocToXML 'Выгрузка в xml' (Purchase.Invoice i) {
+    IF notImportEAEU(i) THEN {
+        MESSAGE 'Для импорта код страны поставщика должен быть RU/KG/AM/KZ \n' +
+            (GROUP CONCAT (CONCAT ' ', 'у накладной код страны ' + idCountrySupplier(i)) , '\n' ORDER i) NOWAIT;
+        RETURN;
+    }
+
+    IF NOT isTracking(i) THEN {
+        MESSAGE 'В накладной нет ни одной строки, подлежащей прослеживаемости' NOWAIT;
+        RETURN;
+    }
+
+    NEWSESSION {
+        createImportDocMNS(i);
+        exportToXML(createdImportDocMNS());
+
+        IF NOT allXMLRequiredFields(createdImportDocMNS()) THEN {
+            MESSAGE missedFieldsDescription(createdImportDocMNS()) NOWAIT;
+            RETURN;
+        }
+
+        fileToString(exportXMLFile());
+        resultString() <- replace(replace(replace(replace(replace(resultString(),
+            '<LetterTraceabilityImport_v1_f001>', '<LetterTraceabilityImport_v1_f001 xmlns="">'),
+            '<LetterTraceabilityImport_v1_f001A>', '<LetterTraceabilityImport_v1_f001A xmlns="">'),
+            '<LetterTraceabilityImport_v1_f002>', '<LetterTraceabilityImport_v1_f002 xmlns="">'),
+            '<LetterTraceabilityImport_v1_t001>', '<LetterTraceabilityImport_v1_t001 xmlns="">'),
+            '<LetterTraceabilityImport_v1_t001_ric10>', '<LetterTraceabilityImport_v1_t001_ric10 xmlns="">');
+        stringToFile(resultString());
+        WRITE CLIENT DIALOG resultFile() TO number(i) + '.xml';
+
+        resultFile() <- NULL;
+        resultString() <- NULL;
+        MESSAGE 'Накладную необходимо загрузить на портал!' NOWAIT;
+        fillTrackingInvoice(i);
+        APPLY;
+    }
+}
+
+correctingExportImportDocToXML 'Выгрузка корректировки в xml' (Purchase.Invoice i) {
+    exportImportDocToXML(i);
+}
+
+EXTEND FORM invoices PROPERTIES(i) PANEL exportImportDocToXML SHOWIF showImportDocMNS(i), correctingExportImportDocToXML SHOWIF showCorrectingImportDocMNS(i);
+
+DESIGN invoices {
+    documentDetail {
+        MNS {
+            mnsToolbar {
+                MOVE PROPERTY(exportImportDocToXML(i));
+                MOVE PROPERTY(correctingExportImportDocToXML(i));
+            }
+        }
+    }
+}
