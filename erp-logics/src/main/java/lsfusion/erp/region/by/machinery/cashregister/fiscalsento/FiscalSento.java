@@ -92,8 +92,9 @@ public class FiscalSento {
     }
 
     public static boolean safeOpenPort(final boolean isUnix, final String logPath, final String comPort, final int baudRate, final int timeout) {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            final Future<Boolean> future = Executors.newSingleThreadExecutor().submit((Callable) () -> {
+            final Future<Boolean> future = executor.submit((Callable) () -> {
                 setLogPath(logPath);
                 openPort(getPort(comPort, isUnix), baudRate);
                 return true;
@@ -108,6 +109,8 @@ public class FiscalSento {
             return result;
         } catch (InterruptedException | ExecutionException e) {
             throw Throwables.propagate(e);
+        } finally {
+            executor.shutdownNow();
         }
     }
 

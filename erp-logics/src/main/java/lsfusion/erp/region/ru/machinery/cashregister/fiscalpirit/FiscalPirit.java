@@ -381,8 +381,9 @@ public class FiscalPirit {
     }
 
     private static byte[] sendBytesToPort(SerialPort serialPort, byte[] command, boolean hasResponse) {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            final Future<byte[]> future = Executors.newSingleThreadExecutor().submit(() -> {
+            final Future<byte[]> future = executor.submit(() -> {
                 serialPort.writeBytes(command);
                 if(hasResponse) {
                     byte[] result;
@@ -405,6 +406,8 @@ public class FiscalPirit {
             return result;
         } catch (InterruptedException | ExecutionException e) {
             throw Throwables.propagate(new RuntimeException("No response (timeout)"));
+        } finally {
+            executor.shutdownNow();
         }
     }
 
