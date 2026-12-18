@@ -50,7 +50,7 @@ customSend(CashRegisterPriceTransactionLotDelete t) += WHEN t IS CashRegisterPri
 WHEN SETCHANGED (succeeded(CashRegisterPriceTransactionLotDelete t)) AND t IS CashRegisterPriceTransactionLotDelete AND countItems(t)
     DO deletedFromCash(Lot l) <- currentDateTime() WHERE in(t, l);
 
-idStoreSet(Lot l) = idStoreSet(groupCashRegister(GROUP LAST CashRegisterPriceTransactionLot t ORDER date(t), t WHERE in(t, l) AND NOT (t IS CashRegisterPriceTransactionLotDelete))) MATERIALIZED;
+idStoreSet(Lot l) = idStoreSet(groupCashRegister(GROUP LAST CashRegisterPriceTransactionLot t ORDER date(t), t WHERE in(t, l) AND NOT (t IS CashRegisterPriceTransactionLotDelete))); //MATERIALIZED нельзя
 // без AND succeeded(t) чтобы не пересчитывалось при установке этого признака, а незагруженные обычно проверяют/удаляют 
 
 toDeleteFromCash(Lot l, DATE d) = isSecond(l) AND idStoreSet(l) AND NOT [GROUP SUM 1 IF currentBalance(l, Stock st)]()
