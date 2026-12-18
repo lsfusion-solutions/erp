@@ -1,0 +1,422 @@
+MODULE BackupAnonymize;
+
+REQUIRE Backup;
+
+NAMESPACE Backup;
+
+// Обезличивание персональных данных (ПД) в существующей резервной копии PostgreSQL (-Fd / -Fc)
+// без модификации рабочей БД и без промежуточного pg_restore всей базы.
+
+CLASS AnonymizeMode 'Способ обезличивания' {
+    pseudonym 'Псевдоним',
+    name 'ФИО (псевдоним)',
+    phone 'Телефон (псевдоним)',
+    email 'E-mail (псевдоним)',
+    passport 'Документ/паспорт (псевдоним)',
+    login 'Логин (кроме исключений)',
+    password 'Пароль (сброс / NULL)',
+    fixedDate 'Фиксированная дата (1970-01-01)',
+    nullify 'Занулить (NULL)'
+}
+
+name 'Наименование' (AnonymizeMode m) = caption(m) CHARWIDTH 25;
+
+FORM anonymizeModes 'Способы обезличивания'
+    OBJECTS m = AnonymizeMode
+    PROPERTIES(m) READONLY name
+    LIST AnonymizeMode OBJECT m
+;
+
+// Фильтр строк для смешанных таблиц (например, отбор физлиц в LegalEntity и дочерних таблицах по key0)
+CLASS AnonymizeFilter 'Фильтр строк обезличивания';
+TABLE anonymizeFilter (AnonymizeFilter);
+
+sid 'Код' = DATA STRING[100] (AnonymizeFilter) NONULL IN id CHARWIDTH 15;
+anonymizeFilter (STRING[100] sid) = GROUP AGGR AnonymizeFilter f BY sid(f);
+name 'Наименование' = DATA ISTRING[200] (AnonymizeFilter) IN id CHARWIDTH 30;
+sourceTable 'Таблица-источник' = DATA Table (AnonymizeFilter) NONULL;
+sidSourceTable 'Таблица-источник' (AnonymizeFilter f) = sid(sourceTable(f)) CHARWIDTH 25;
+column 'Колонка-дискриминатор' = DATA TableColumn (AnonymizeFilter) NONULL;
+sidColumn 'Колонка-дискриминатор' (AnonymizeFilter f) = sid(column(f)) CHARWIDTH 30;
+matchValues 'Совпадающие значения (через запятую)' = DATA STRING[500] (AnonymizeFilter) NONULL CHARWIDTH 25;
+
+CONSTRAINT column(AnonymizeFilter f) AND sourceTable(f) AND table(column(f)) != sourceTable(f)
+    CHECKED BY column[AnonymizeFilter]
+    MESSAGE 'Колонка-дискриминатор должна принадлежать таблице-источнику фильтра';
+
+FORM anonymizeFilters 'Фильтры строк обезличивания'
+    OBJECTS f = AnonymizeFilter
+    PROPERTIES(f) READONLY sid, name, sidSourceTable, sidColumn, matchValues
+    LIST AnonymizeFilter OBJECT f
+;
+
+FORM anonymizeTablesDialog 'Таблицы'
+    OBJECTS t = Table
+    PROPERTIES(t) READONLY sid, rows
+;
+
+FORM anonymizeTableColumnsDialog 'Колонки таблицы'
+    OBJECTS t = Table PANEL NULL
+    OBJECTS tc = TableColumn
+    PROPERTIES(tc) READONLY sidTable, sid, caption, canonicalName, return
+    FILTERS NOT t OR table(tc) = t
+;
+
+changeSourceTable (AnonymizeFilter f) {
+    DIALOG anonymizeTablesDialog OBJECTS t = sourceTable(f) CHANGE DO {
+        IF table(column(f)) != sourceTable(f) THEN {
+            column(f) <- NULL;
+        }
+    }
+}
+
+changeColumn (AnonymizeFilter f) {
+    DIALOG anonymizeTableColumnsDialog OBJECTS t = sourceTable(f) NULL, tc = column(f) CHANGE DO {
+        IF column(f) AND NOT sourceTable(f) THEN {
+            sourceTable(f) <- table(column(f));
+        }
+    }
+}
+
+TABLE settings() NODEFAULT;
+
+anonymizeDir 'Каталог обезличенных копий (пусто = рядом с исходной)' = DATA STRING () TABLE settings CHARWIDTH 40;
+keepLogins 'Не обезличивать логины (через запятую)' = DATA STRING () TABLE settings CHARWIDTH 30;
+resetAdminPassword 'Сбросить пароль сохранённых логинов' = DATA BOOLEAN () TABLE settings;
+// Храним только SHA-256 хеш (с солью платформы), чтобы открытый пароль не попадал в рабочую БД и обычные бэкапы
+adminPasswordHash 'Новый пароль для сохранённых логинов' = DATA STRING[100] () TABLE settings ECHO CHARWIDTH 20;
+useHardLinks 'Использовать жёсткие ссылки (hardlink) для неизменённых таблиц' = DATA BOOLEAN () TABLE settings;
+anonymizeThreadCount 'Потоков обработки' = DATA INTEGER () TABLE settings;
+zstdPath 'Путь к zstd (для дампов .zst, пусто = из PATH)' = DATA STRING () TABLE settings;
+
+changeAdminPassword () {
+    INPUT st = BPSTRING[30] DO {
+        IF st AND trim(st) != '' THEN {
+            calculateBase64Hash('SHA-256', st);
+            adminPasswordHash() <- calculatedHash();
+        } ELSE {
+            adminPasswordHash() <- NULL;
+        }
+    }
+}
+
+anonymized 'Обезличен' = DATA BOOLEAN (Backup);
+sourceBackup = DATA Backup (Backup);
+nameSourceBackup 'Исходная копия' (Backup b) = name(sourceBackup(b)) CHARWIDTH 25;
+
+excludeAnonymize 'Исключить данные при обезличивании' = DATA BOOLEAN (Table);
+
+anonymizeMode = DATA AnonymizeMode (TableColumn);
+nameAnonymizeMode 'Способ обезличивания' (TableColumn tc) = caption(anonymizeMode(tc)) CHARWIDTH 22;
+sidAnonymizeMode (TableColumn tc) = basicStaticName(anonymizeMode(tc));
+anonymizePrefix 'Префикс псевдонима' = DATA STRING[50] (TableColumn) CHARWIDTH 15;
+anonymizeFilter = DATA AnonymizeFilter (TableColumn);
+nameAnonymizeFilter 'Фильтр строк' (TableColumn tc) = name(anonymizeFilter(tc)) CHARWIDTH 25;
+sidAnonymizeFilter (TableColumn tc) = sid(anonymizeFilter(tc));
+
+isStringColumn (TableColumn tc) = return(tc) LIKE '%STRING%' OR return(tc) LIKE '%TEXT%';
+isDateColumn (TableColumn tc) = return(tc) = 'DATE' OR return(tc) = 'DATETIME' OR return(tc) = 'ZDATETIME';
+
+CONSTRAINT anonymizeMode(TableColumn tc) = AnonymizeMode.fixedDate AND return(tc) AND NOT isDateColumn(tc)
+    CHECKED BY anonymizeMode[TableColumn]
+    MESSAGE 'Способ «Фиксированная дата» применим только к колонкам типа DATE / DATETIME';
+
+CONSTRAINT anonymizeMode(TableColumn tc) AND anonymizeMode(tc) != AnonymizeMode.nullify AND anonymizeMode(tc) != AnonymizeMode.fixedDate AND return(tc) AND NOT isStringColumn(tc)
+    CHECKED BY anonymizeMode[TableColumn]
+    MESSAGE 'Строковый способ обезличивания применим только к строковым/текстовым колонкам (для остальных используйте «Занулить»)';
+
+countAnonymizeColumns 'Колонок с правилами' (Table t) = GROUP SUM 1 IF anonymizeMode(TableColumn tc) AND table(tc) = t;
+loginColumnSid () = sid(tableColumn(propertyCanonicalName('Authentication.login[Authentication.CustomUser]')));
+
+matchedAnonymizeRules = DATA LOCAL NESTED INTEGER ();
+missingAnonymizeColumns = DATA LOCAL NESTED TEXT ();
+missingAnonymizeTables = DATA LOCAL NESTED TEXT ();
+
+setColumnRule (STRING canonicalName, AnonymizeMode mode, STRING[50] prefix, AnonymizeFilter filter) {
+    LOCAL found = BOOLEAN ();
+    FOR TableColumn tc = tableColumn(propertyCanonicalName(canonicalName)) DO {
+        anonymizeMode(tc) <- mode;
+        anonymizePrefix(tc) <- prefix;
+        anonymizeFilter(tc) <- filter;
+        found() <- TRUE;
+        matchedAnonymizeRules() <- matchedAnonymizeRules() (+) 1;
+    }
+    IF NOT found() THEN {
+        missingAnonymizeColumns() <- CONCAT '\n', missingAnonymizeColumns(), canonicalName;
+    }
+}
+
+setColumnRule (STRING canonicalName, AnonymizeMode mode, STRING[50] prefix) {
+    setColumnRule(canonicalName, mode, prefix, NULL);
+}
+
+setColumnRule (STRING canonicalName, AnonymizeMode mode) {
+    setColumnRule(canonicalName, mode, NULL, NULL);
+}
+
+setTableExclude (STRING tableSid) {
+    IF (GROUP SUM 1 IF lower(sid(Table t)) = lower(tableSid)) > 0 THEN {
+        excludeAnonymize(Table t) <- TRUE WHERE lower(sid(t)) = lower(tableSid);
+        matchedAnonymizeRules() <- matchedAnonymizeRules() (+) 1;
+    } ELSE {
+        missingAnonymizeTables() <- CONCAT '\n', missingAnonymizeTables(), tableSid;
+    }
+}
+
+overFillDefaultAnonymizeRules ABSTRACT LIST ();
+
+fillDefaultAnonymizeRules 'Заполнить правила по умолчанию' () {
+    matchedAnonymizeRules() <- 0;
+    missingAnonymizeColumns() <- NULL;
+    missingAnonymizeTables() <- NULL;
+
+    NEWSESSION {
+        IF NOT keepLogins() THEN {
+            keepLogins() <- 'admin';
+        }
+        IF NOT anonymizeThreadCount() THEN {
+            anonymizeThreadCount() <- 4;
+        }
+
+        // Ищем через staticObject, чтобы не добавлять зависимость от IndividualLegalEntity
+        LOCAL indObj = StaticObject ();
+        indObj() <- staticObject('LegalEntity_Ownership.individual');
+        IF indObj() THEN {
+            FOR TableColumn ownerCol = tableColumn(propertyCanonicalName('LegalEntity.ownership[LegalEntity.LegalEntity]')) DO {
+                IF NOT anonymizeFilter('onlyIndividuals') THEN NEW f = AnonymizeFilter {
+                    sid(f) <- 'onlyIndividuals';
+                }
+                FOR AnonymizeFilter f = anonymizeFilter('onlyIndividuals') DO {
+                    name(f) <- 'Только физлица (Ownership.individual)';
+                    sourceTable(f) <- table(ownerCol);
+                    column(f) <- ownerCol;
+                    matchValues(f) <- STRING[500](LONG(indObj()));
+                }
+            }
+        }
+
+        // --- Блок 1: Платформа и базовые справочники ФЛ / сотрудников ---
+        setColumnRule('Authentication.firstName[Authentication.Contact]', AnonymizeMode.name, 'Имя_');
+        setColumnRule('Authentication.lastName[Authentication.Contact]', AnonymizeMode.name, 'Фамилия_');
+        setColumnRule('Authentication.phone[Authentication.Contact]', AnonymizeMode.phone);
+        setColumnRule('Authentication.postAddress[Authentication.Contact]', AnonymizeMode.pseudonym, 'Адрес_');
+        setColumnRule('Authentication.birthday[Authentication.Contact]', AnonymizeMode.fixedDate);
+        setColumnRule('Authentication.email[Authentication.Contact]', AnonymizeMode.email);
+        setColumnRule('Authentication.attributes[Authentication.Contact,STRING]', AnonymizeMode.nullify);
+        setColumnRule('Authentication.login[Authentication.CustomUser]', AnonymizeMode.login, 'user_');
+        setColumnRule('Authentication.sha256Password[Authentication.CustomUser]', AnonymizeMode.password);
+        setColumnRule('Authentication.passwordResetToken[Authentication.CustomUser]', AnonymizeMode.nullify);
+        setColumnRule('Authentication.code2FA[Authentication.CustomUser]', AnonymizeMode.nullify);
+
+        setColumnRule('Employee.initialsEmployee[Authentication.Contact]', AnonymizeMode.pseudonym, 'И.');
+        setColumnRule('Employee.shortName[Authentication.Contact]', AnonymizeMode.name, 'ФИО_');
+        setColumnRule('Employee.firstShortName[Authentication.Contact]', AnonymizeMode.name, 'ИО_');
+        setColumnRule('Employee.middleName[Authentication.Contact]', AnonymizeMode.name, 'Отчество_');
+
+        setColumnRule('IndividualLegalEntity.passportNumber[LegalEntity.LegalEntity]', AnonymizeMode.passport, 'P');
+        setColumnRule('Transport.licenseSeries[Transport.Driver]', AnonymizeMode.passport, 'S');
+        setColumnRule('Transport.licenseNumber[Transport.Driver]', AnonymizeMode.passport, 'DL');
+        setColumnRule('Transport.licenseDate[Transport.Driver]', AnonymizeMode.fixedDate);
+        setColumnRule('Transport.inn[Transport.Driver]', AnonymizeMode.passport, 'INN');
+        setColumnRule('Transport.email[Transport.Driver]', AnonymizeMode.email, 'd');
+        setColumnRule('SaleInternetOrderCourier.phone[SaleInternetOrderCourier.Courier]', AnonymizeMode.phone);
+
+        setColumnRule('Social.name[Social.Child]', AnonymizeMode.name, 'Ребенок_');
+        setColumnRule('Social.address[Social.Child]', AnonymizeMode.pseudonym, 'Адрес_');
+        setColumnRule('Social.birthday[Social.Child]', AnonymizeMode.fixedDate);
+        setColumnRule('Social.parent[Social.Child]', AnonymizeMode.name, 'Родитель_');
+
+        // --- Блок 2: Дисконтные карты ---
+        setColumnRule('RetailCRM.name[RetailCRM.DiscountCard]', AnonymizeMode.name, 'Держатель_');
+        setColumnRule('RetailCRM.dataLastNameContact[RetailCRM.DiscountCard]', AnonymizeMode.name, 'Фамилия_');
+        setColumnRule('RetailCRM.dataFirstNameContact[RetailCRM.DiscountCard]', AnonymizeMode.name, 'Имя_');
+        setColumnRule('RetailCRM.dataBirthdayContact[RetailCRM.DiscountCard]', AnonymizeMode.fixedDate);
+        setColumnRule('RetailCRM.dataPhoneLegalEntity[RetailCRM.DiscountCard]', AnonymizeMode.phone);
+        setColumnRule('RetailCRM.dataEmailLegalEntity[RetailCRM.DiscountCard]', AnonymizeMode.email, 'dc');
+        setColumnRule('RetailCRM.dataAddressLegalEntity[RetailCRM.DiscountCard]', AnonymizeMode.pseudonym, 'Адрес_');
+        setColumnRule('Beltelecom.dataTelephoneList[Beltelecom.Dispatch]', AnonymizeMode.nullify);
+
+        // --- Блок 3: Интернет-заказы и доставка ---
+        setColumnRule('Sale.nameInternetCustomer[Sale.InternetOrder]', AnonymizeMode.name, 'Покупатель_');
+        setColumnRule('Sale.areaInternetCustomer[Sale.InternetOrder]', AnonymizeMode.pseudonym, 'Район_');
+        setColumnRule('Sale.indexInternetCustomer[Sale.InternetOrder]', AnonymizeMode.pseudonym, '0');
+        setColumnRule('Sale.cityInternetCustomer[Sale.InternetOrder]', AnonymizeMode.pseudonym, 'Город_');
+        setColumnRule('Sale.addressInternetCustomer[Sale.InternetOrder]', AnonymizeMode.pseudonym, 'Адрес_');
+        setColumnRule('Sale.phoneInternetCustomer[Sale.InternetOrder]', AnonymizeMode.phone);
+        setColumnRule('Sale.emailCustomer[Sale.InternetOrder]', AnonymizeMode.email, 'io');
+        setColumnRule('Sale.customerComment[Sale.InternetOrder]', AnonymizeMode.nullify);
+        setColumnRule('Sale.original[Sale.InternetOrder]', AnonymizeMode.nullify);
+        setColumnRule('Sale.courierName[Sale.InternetOrder]', AnonymizeMode.name, 'Курьер_');
+        setColumnRule('Sale.courierPhone[Sale.InternetOrder]', AnonymizeMode.phone);
+
+        // --- Блок 4: Контрагенты (физлица по фильтру + должностные лица) ---
+        FOR AnonymizeFilter indF = anonymizeFilter('onlyIndividuals') DO {
+            setColumnRule('LegalEntity.name[LegalEntity.LegalEntity]', AnonymizeMode.name, 'ФЛ_', indF);
+            setColumnRule('LegalEntity.fullName[LegalEntity.LegalEntity]', AnonymizeMode.name, 'ФЛ_', indF);
+            setColumnRule('LegalEntity.dataAddress[LegalEntity.LegalEntity,DATE]', AnonymizeMode.pseudonym, 'Адрес_', indF);
+            setColumnRule('LegalEntity.dataPostAddress[LegalEntity.LegalEntity,DATE]', AnonymizeMode.pseudonym, 'Адрес_', indF);
+            setColumnRule('LegalEntity.dataPhone[LegalEntity.LegalEntity,DATE]', AnonymizeMode.phone, NULL, indF);
+            setColumnRule('LegalEntity.email[LegalEntity.LegalEntity]', AnonymizeMode.email, 'le', indF);
+        }
+        setColumnRule('LegalEntity.dataNameChief[LegalEntity.LegalEntity]', AnonymizeMode.name, 'Рук_');
+        setColumnRule('LegalEntity.dataNameBooker[LegalEntity.LegalEntity]', AnonymizeMode.name, 'Бух_');
+        setColumnRule('LegalEntity.contacts[LegalEntity.LegalEntity]', AnonymizeMode.pseudonym, 'Контакт_');
+
+        // --- Блок 5: Накладные, ЭТТН, водители, доверенности ---
+        setColumnRule('Consignment.dataIssuanceAllowed[Consignment.Consignment]', AnonymizeMode.name, 'Сотр_');
+        setColumnRule('Consignment.dataNameDriver[Consignment.Consignment]', AnonymizeMode.name, 'Вод_');
+        setColumnRule('Consignment.dataIssuanceExecuted[Consignment.Consignment]', AnonymizeMode.name, 'Сотр_');
+        setColumnRule('Consignment.dataNameForwarder[Consignment.Consignment]', AnonymizeMode.name, 'Эксп_');
+        setColumnRule('Consignment.licenseDriver[Consignment.Consignment]', AnonymizeMode.passport, 'DL');
+        setColumnRule('Consignment.numberWarrant[Consignment.Consignment]', AnonymizeMode.passport, 'W');
+        setColumnRule('EDI.contactSupplier[EDI.EInvoice]', AnonymizeMode.name, 'Предст_');
+        setColumnRule('EDI.contactSupplierStock[EDI.EInvoice]', AnonymizeMode.name, 'Предст_');
+        setColumnRule('EDI.contactCustomerStock[EDI.EInvoice]', AnonymizeMode.name, 'Предст_');
+        setColumnRule('EDI.transportContact[EDI.EInvoice]', AnonymizeMode.name, 'Вод_');
+        setColumnRule('EDI.deliveryContact[EDI.EInvoice]', AnonymizeMode.name, 'Предст_');
+        setColumnRule('EDI.proxyID[EDI.EInvoice]', AnonymizeMode.passport, 'W');
+
+        // --- Блок 6: Исключение логов истории и переписки ---
+        setTableExclude('SystemEvents_session');
+        setTableExclude('SystemEvents_sessionObject');
+        setTableExclude('SystemEvents_sessionContact');
+        setTableExclude('SystemEvents_connection');
+        setTableExclude('Employee_sessionEmployee');
+        setTableExclude('RetailCRM_sessionDiscountCard');
+        setTableExclude('Sale_sessioInternetOrder');
+        setTableExclude('Email_email');
+        setTableExclude('Email_attachmentEmail');
+        setTableExclude('Chat_message');
+
+        overFillDefaultAnonymizeRules();
+
+        APPLY;
+        IF canceled() THEN RETURN;
+    }
+    MESSAGE CONCAT '\n\n',
+        'Правила обезличивания по умолчанию заполнены (применено правил: ' + matchedAnonymizeRules() + ').',
+        'Не найдены свойства (модуль не подключён или имя изменено):\n' + missingAnonymizeColumns(),
+        'Не найдены таблицы (модуль не подключён или имя изменено):\n' + missingAnonymizeTables() NOWAIT;
+} CONFIRM;
+
+findDependentMaterialized 'Найти зависимые MATERIALIZED' () {
+    LOCAL NESTED added = INTEGER ();
+    LOCAL NESTED addedList = TEXT ();
+    added() <- 0;
+    NEWSESSION {
+        FOR anonymizeMode(TableColumn tc) AND NOT anonymizeFilter(tc) AND anonymizeMode(tc) != AnonymizeMode.login AND anonymizeMode(tc) != AnonymizeMode.password AND Property p = property(tc) AND canonicalName(p) AND return(p) DO {
+            propertyDependents(INTEGER i) <- NULL WHERE propertyDependents(i);
+            TRY {
+                getPropertyDependents(p);
+            }
+            FOR Property dep = propertyDependents(INTEGER i) AND stored(dep) AND TableColumn dtc = tableColumn(dep) AND isStringColumn(dtc) AND NOT anonymizeMode(dtc) DO {
+                anonymizeMode(dtc) <- AnonymizeMode.pseudonym;
+                anonymizePrefix(dtc) <- 'ПД_';
+                added() <- added() + 1;
+                addedList() <- CONCAT '\n', addedList(), sidTable(dtc) + '.' + sid(dtc) + ' (' + canonicalName(dtc) + ')';
+            }
+        }
+        APPLY;
+        IF canceled() THEN RETURN;
+    }
+    IF added() > 0 THEN {
+        MESSAGE CONCAT '\n\n', 'Добавлено зависимых MATERIALIZED-колонок: ' + added(), addedList() NOWAIT;
+    } ELSE {
+        MESSAGE 'Новых зависимых MATERIALIZED-колонок не найдено.' NOWAIT;
+    }
+} CONFIRM;
+
+clearAnonymizeRules 'Очистить все правила' () {
+    NEWSESSION {
+        anonymizeMode(TableColumn tc) <- NULL WHERE anonymizeMode(tc);
+        anonymizePrefix(TableColumn tc) <- NULL WHERE anonymizePrefix(tc);
+        anonymizeFilter(TableColumn tc) <- NULL WHERE anonymizeFilter(tc);
+        excludeAnonymize(Table t) <- NULL WHERE excludeAnonymize(t);
+        APPLY;
+    }
+} CONFIRM;
+
+anonymizeBackup INTERNAL 'lsfusion.erp.utils.backup.AnonymizeBackupAction' (Backup);
+
+anonymizeBackupAction 'Обезличить бэкап' (Backup b) {
+    APPLY;
+    IF canceled() THEN RETURN;
+    IF fileDeleted(b) OR notSucceeded(b) THEN {
+        MESSAGE 'Нельзя обезличить удалённую или незавершённую резервную копию.';
+        RETURN;
+    }
+    IF resetAdminPassword() AND NOT adminPasswordHash() THEN {
+        MESSAGE 'Для сброса пароля сохранённых логинов необходимо задать новый пароль (или отключить флаг сброса пароля).';
+        RETURN;
+    }
+    anonymizeBackup(b);
+    formRefresh();
+} CONFIRM;
+
+EXTEND FORM backup
+    PROPERTIES(b) READONLY anonymized, nameSourceBackup
+    PROPERTIES(b) anonymizeBackupAction TOOLBAR
+
+    PROPERTIES() anonymizeDir, keepLogins, resetAdminPassword, useHardLinks, anonymizeThreadCount, zstdPath
+    PROPERTIES() adminPasswordHash ON CHANGE changeAdminPassword()
+    PROPERTIES() fillDefaultAnonymizeRules, findDependentMaterialized, clearAnonymizeRules
+
+    OBJECTS atc = TableColumn
+    PROPERTIES(atc) READONLY sidTable, sid, caption, canonicalName, return
+    PROPERTIES(atc) nameAnonymizeMode, anonymizePrefix, nameAnonymizeFilter
+    FILTERGROUP onlyAnonCols
+        FILTER 'Только с правилом' anonymizeMode(atc) DEFAULT
+
+    OBJECTS at = Table
+    PROPERTIES(at) READONLY sid, rows, countAnonymizeColumns
+    PROPERTIES(at) excludeAnonymize
+    FILTERGROUP onlyAnonTables
+        FILTER 'Только настроенные' excludeAnonymize(at) OR countAnonymizeColumns(at) DEFAULT
+
+    OBJECTS af = AnonymizeFilter
+    PROPERTIES(af) sid, name, sidSourceTable ON CHANGE changeSourceTable(af), sidColumn ON CHANGE changeColumn(af), matchValues
+    PROPERTIES(af) NEW, DELETE GRID
+;
+
+DESIGN backup {
+    pane {
+        NEW anonymizePane {
+            caption = 'Обезличивание ПД';
+            NEW anonymizeSettings {
+                caption = 'Параметры';
+                NEW anonymizeRow1 {
+                    horizontal = TRUE;
+                    MOVE PROPERTY(anonymizeDir());
+                    MOVE PROPERTY(keepLogins());
+                    MOVE PROPERTY(anonymizeThreadCount());
+                }
+                NEW anonymizeRow2 {
+                    horizontal = TRUE;
+                    MOVE PROPERTY(resetAdminPassword());
+                    MOVE PROPERTY(adminPasswordHash());
+                    MOVE PROPERTY(useHardLinks());
+                    MOVE PROPERTY(zstdPath());
+                }
+                NEW anonymizeActions {
+                    horizontal = TRUE;
+                    MOVE PROPERTY(fillDefaultAnonymizeRules());
+                    MOVE PROPERTY(findDependentMaterialized());
+                    MOVE PROPERTY(clearAnonymizeRules());
+                }
+            }
+            NEW anonymizeTabs {
+                fill = 1;
+                tabbed = TRUE;
+                MOVE BOX(atc) {
+                    caption = 'Колонки (правила обезличивания)';
+                }
+                MOVE BOX(at) {
+                    caption = 'Таблицы (исключение данных)';
+                }
+                MOVE BOX(af) {
+                    caption = 'Фильтры строк';
+                }
+            }
+        }
+    }
+}
