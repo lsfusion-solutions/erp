@@ -95,7 +95,7 @@ overSelectedBins(InventoryScope is, BinInventory i) + {
             DELETE InListBinInventoryDetail d WHERE binInventory(listBinInventory(d))==i;
             DELETE ListBinInventory li WHERE binInventory(li)==i;
             overSelectedBinsByPickingGroups(is, i);
-            IF NOT (GROUP SUM 1 IF needCreateListBinInventory(INTEGER int)) THEN {
+            IF NOT countNeedCreateListBinInventory() THEN {
                 in(Sku sku, Bin bin) <- TRUE WHERE currentBalance(sku, bin) AND extraOutBinFilter(bin, i);
                 FOR [GROUP MAX in(Sku sku, Bin bin) BY idPickingGroup(sku)](INTEGER idPickingGroup) INLINE DO {
                     needCreateListBinInventory(idPickingGroup) <- TRUE;
@@ -109,7 +109,7 @@ overSelectedBins(InventoryScope is, BinInventory i) + {
                 in(g) <- TRUE;
             }
             overSelectedBinsByPickingGroups(is, i);
-            IF NOT (GROUP SUM 1 IF needCreateListBinInventory(INTEGER int)) THEN {
+            IF NOT countNeedCreateListBinInventory() THEN {
                 in(Sku sku) <- TRUE WHERE in(pickingGroup(sku));
                 in(Sku sku, Bin bin) <- TRUE WHERE currentBalance(sku, bin) AND in(sku) AND extraOutBinFilter(bin, i);
                 FOR in(PickingGroup pg) AND (GROUP MAX in(Sku sku, Bin bin) IF pickingGroup(sku) == pg) INLINE DO {
