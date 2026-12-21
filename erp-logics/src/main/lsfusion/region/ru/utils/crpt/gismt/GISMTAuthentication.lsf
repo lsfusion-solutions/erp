@@ -1,9 +1,13 @@
 MODULE GISMTAuthentication;
 
 REQUIRE System, Utils, Time,
-        CryptoProLegalEntity, LegalEntityRu;
+        CryptoProLegalEntity;
 
 NAMESPACE GISMT;
+
+// По умолчанию берётся LegalEntity.taxpayerId; переопределять через += только если ИНН для ГИС МТ отличается от taxpayerId
+inn = ABSTRACT VALUE STRING[15] (LegalEntity);
+inn (LegalEntity l) += taxpayerId(l);
 
 url 'Url к стенду ГИС МТ' = DATA STRING ();
 urlTrueApi 'Url к стенду ГИС МТ(True API)' = DATA STRING ();
@@ -53,7 +57,7 @@ getToken (STRING keyAlias, STRING keyPassword, LegalEntity l) {
         
             IF unitedToken() THEN {
                 // inn обязателен, когда подпись ставит физлицо с МЧД
-                EXPORT JSON FROM uuid = uuid(), data = encodedSignature(), inn = trim(LegalEntity.inn(l)), unitedToken = TRUE;
+                EXPORT JSON FROM uuid = uuid(), data = encodedSignature(), inn = trim(inn(l)), unitedToken = TRUE;
             } ELSE {
                 EXPORT JSON FROM uuid = uuid(), data = encodedSignature();
             }
