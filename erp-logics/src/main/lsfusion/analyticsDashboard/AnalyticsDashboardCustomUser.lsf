@@ -8,8 +8,8 @@ TABLE dashboardCustomUser (Dashboard, CustomUser);
 
 isOpen 'Открыт' = DATA LOCAL NESTED BOOLEAN (Dashboard, Connection);
 
-desktop 'Десктоп(автооткрытие)' = DATA BOOLEAN (Dashboard, CustomUser);
-mobile 'Мобильный(автооткрытие)' = DATA BOOLEAN (Dashboard, CustomUser);
+desktop 'Десктоп (автооткрытие)' = DATA BOOLEAN (Dashboard, CustomUser);
+mobile 'Мобильный (автооткрытие)' = DATA BOOLEAN (Dashboard, CustomUser);
 needOpen 'Необходимо открывать' (Dashboard d, CustomUser u) = desktop(d, u) AND NOT isMobile() OR mobile(d, u) AND isMobile();
 denyClose 'Запретить закрытие' = DATA BOOLEAN (Dashboard, CustomUser);
 
@@ -21,7 +21,7 @@ access 'Доступ разрешен' (Dashboard dashboard, CustomUser customUs
 
 hideIf(Dashboard dashboard) += NOT access(dashboard, currentUser());
 
-// Если установлен хотябы у одного дашборда, то развернется на весь экран
+// Если установлен хотя бы у одного дашборда, то развернется на весь экран
 maximizeForm 'Развернуть при открытии' = DATA BOOLEAN (Dashboard, CustomUser);
 maximizeForm (CustomUser u) = GROUP MAX maximizeForm(Dashboard d, u) AND needOpen(d, u);
 
@@ -154,6 +154,12 @@ DESIGN dashboards {
     }
 }
 
+skipShowDashboardsOnStarted 'Не открывать при запуске веб-клиента' = DATA BOOLEAN () PREREAD;
+
+EXTEND FORM dashboards
+    PROPERTIES skipShowDashboardsOnStarted() TOOLBAR BEFORE showDashboards()
+;
+
 AFTER onClientStarted() DO {
-    IF isWeb() THEN showDashboards();
+    IF isWeb() AND NOT skipShowDashboardsOnStarted() THEN showDashboards();
 }
