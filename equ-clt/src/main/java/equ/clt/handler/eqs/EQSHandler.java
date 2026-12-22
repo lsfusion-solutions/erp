@@ -787,20 +787,25 @@ public class EQSHandler extends DefaultCashRegisterHandler<EQSSalesBatch, CashDo
 
                     try (Statement statement = conn.createStatement()) {
                         //sql_no_cache is workaround of the bug: https://bugs.mysql.com/bug.php?id=31353
-                        String query = "SELECT sql_no_cache type, ecr, amount, customer, date, department FROM history WHERE new = 1 AND type IN (5, 6, 8) ORDER BY ecr, id";
+                        String query = "SELECT sql_no_cache type, ecr, amount, customer, date, department, store, doc, id " +
+                                "FROM history WHERE new = 1 AND type IN (5, 6, 8) ORDER BY ecr, id";
                         ResultSet rs = statement.executeQuery(query);
 
+                        int rows = 0;
+                        int closed = 0;
+                        int matched = 0;
                         int positionCount = 0;
+                        int ignoredPositions = 0;
                         BigDecimal positionAmount = null;
-                        String customer = null;
 
                         while (rs.next()) {
+                            rows++;
                             int type = rs.getInt(1);
                             switch (type) {
                                 case 5: //Открытие чека
                                     positionCount = 0;
+                                    ignoredPositions = 0;
                                     positionAmount = null;
-                                    customer = null;
                                     break;
                                 case 6: //Регистрация
                                     //учитываем только позиции с department > 0
@@ -808,15 +813,29 @@ public class EQSHandler extends DefaultCashRegisterHandler<EQSSalesBatch, CashDo
                                     if (department != null && department > 0) {
                                         positionCount++;
                                         positionAmount = rs.getBigDecimal(3);
+                                    } else {
+                                        ignoredPositions++;
                                     }
                                     break;
                                 case 8: //Закрытие чека
+                                    closed++;
                                     BigDecimal amount = rs.getBigDecimal(3);
-                                    customer = StringUtils.trimToNull(rs.getString(4));
-                                    //мягкий чек: одна позиция с нулевой суммой, нулевая сумма закрытия, номер накладной - в customer строки закрытия чека
-                                    if (customer != null && positionCount == 1 && positionAmount != null
-                                            && positionAmount.compareTo(BigDecimal.ZERO) == 0
-                                            && amount != null && amount.compareTo(BigDecimal.ZERO) == 0) {
+                                    String customer = StringUtils.trimToNull(rs.getString(4));
+                                    String reason = softCheckSkipReason(customer, positionCount, positionAmount, amount);
+                                    //Обычные продажи выводим только на DEBUG. В customer может быть номер дисконтной карты.
+                                    boolean zeroTotal = amount != null && amount.signum() == 0;
+                                    if (zeroTotal || softCheckLogger.isDebugEnabled()) {
+                                        String details = " store=" + rs.getString("store") + ", ecr=" + rs.getString("ecr")
+                                                + ", doc=" + rs.getString("doc") + ", id=" + rs.getString("id")
+                                                + ", positionCount=" + positionCount + ", ignoredPositions=" + ignoredPositions
+                                                + ", positionAmount=" + positionAmount + ", amount=" + amount;
+                                        if (zeroTotal)
+                                            softCheckLogger.info(logPrefix + "checking softCheck" + details + (reason == null ? "" : ", skipped: " + reason));
+                                        else
+                                            softCheckLogger.debug(logPrefix + "checking softCheck" + details + ", skipped: " + reason);
+                                    }
+                                    if (reason == null) {
+                                        matched++;
                                         String invoiceNumber = customer.length() >= 7 ? customer.substring(customer.length() - 7) : customer;
                                         softCheckLogger.info(logPrefix + "found softCheck " + invoiceNumber);
                                         result.put(invoiceNumber, new SoftCheckInterface.SucceededSoftCheckInfo(sqlTimestampToLocalDateTime(rs.getTimestamp(5)), numberGroupMap.get(rs.getInt(2))));
@@ -824,6 +843,7 @@ public class EQSHandler extends DefaultCashRegisterHandler<EQSSalesBatch, CashDo
                                     break;
                             }
                         }
+                        softCheckLogger.info(logPrefix + "softCheck scan completed: rows=" + rows + ", closed=" + closed + ", matched=" + matched);
                     }
                 }
             } catch (SQLException e) {
@@ -837,6 +857,14 @@ public class EQSHandler extends DefaultCashRegisterHandler<EQSSalesBatch, CashDo
             }
         }
         return result;
+    }
+
+    private static String softCheckSkipReason(String customer, int positionCount, BigDecimal positionAmount, BigDecimal amount) {
+        if (customer == null) return "empty customer";
+        if (positionCount != 1) return "expected one position with department > 0";
+        if (positionAmount == null || positionAmount.signum() != 0) return "expected zero position amount";
+        if (amount == null || amount.signum() != 0) return "expected zero closing amount";
+        return null;
     }
 
     private Integer getDepartment(String value) {
