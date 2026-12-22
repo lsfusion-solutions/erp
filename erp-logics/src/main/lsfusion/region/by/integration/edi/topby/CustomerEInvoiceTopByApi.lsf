@@ -76,7 +76,7 @@ signAndSendBlrapnCustomerEInvoice(EInvoice ei, STRING[100] login, STRING[100] pa
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceCustomer(provider, ei) THEN {
+                IF EDSServiceCustomer(provider, ei, interactive) THEN {
                     LOCAL contentSubXML = FILE();
                     blrapnDateTime() <- currentDateTimeMillis();
                     blrapnMsgSender() <- glnCustomer(ei);
@@ -128,6 +128,7 @@ signAndSendBlrapnCustomerEInvoice(EInvoice ei, STRING[100] login, STRING[100] pa
                         } ELSE {
                             logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice ' + deliveryNoteNumber(ei) + ' request succeeded');
                             IF interactive THEN MESSAGE provider + ' (' + login + ') Извещение о прочтении накладной ' + deliveryNoteNumber(ei) + ' выгружено' NOWAIT;
+                            autoBlrapnSent() <- TRUE;
                             exportedBlrapnCustomer(ei) <- TRUE;
                             NEW em = EInvoiceMessage {
                                 number(em) <- STRING[35](resultMilliseconds());
@@ -143,6 +144,10 @@ signAndSendBlrapnCustomerEInvoice(EInvoice ei, STRING[100] login, STRING[100] pa
                                 logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice: apply canceled ' + applyMessage());
                             }
                         }
+                    } ELSE {
+                        logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice error: BLRAPN ' + deliveryNoteNumber(ei) + ' не подписан: служба подписи не вернула ни результата, ни ошибки');
+                        IF interactive THEN MESSAGE provider + ' (' + login + ') Извещение о прочтении накладной не выгружено: BLRAPN ' + deliveryNoteNumber(ei) + ' не подписан' NOWAIT;
+                        sendBlrapnFault() <- TRUE;
                     }
                 } ELSE {
                     logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice: не заданы параметры EDSService');
@@ -195,7 +200,7 @@ signAndSendCustomerEInvoice (EInvoice ei, STRING[100] login, STRING[100] passwor
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceCustomer(provider,ei) THEN {
+                IF EDSServiceCustomer(provider, ei, TRUE) THEN {
                     IF NOT isCancel(ei) THEN {
                         LOCAL error = TEXT();
                         error() <- '';
@@ -297,7 +302,7 @@ signAndSendCustomerEInvoiceTN2 (EInvoice ei, STRING[100] login, STRING[100] pass
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceCustomer(provider,ei) THEN {
+                IF EDSServiceCustomer(provider, ei, TRUE) THEN {
                     IF NOT isCancel(ei) THEN {
                         LOCAL error = TEXT();
                         error() <- '';
@@ -399,7 +404,7 @@ signAndSendNoticeCustomerEInvoice (EInvoice ei, STRING[1000] d, STRING[100] logi
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceCustomer(provider,ei) THEN {
+                IF EDSServiceCustomer(provider, ei, TRUE) THEN {
                     LOCAL contentSubXML = FILE();
                     blrapnDateTime() <- currentDateTimeMillis();
                     blrapnMsgSender() <- glnCustomer(ei);
@@ -490,7 +495,7 @@ signAndSendNoticeCustomerEInvoiceTN2 (EInvoice ei, STRING[1000] d, STRING[100] l
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceCustomer(provider,ei) THEN {
+                IF EDSServiceCustomer(provider, ei, TRUE) THEN {
                     LOCAL contentSubXML = FILE();
                     blrapnDateTime() <- currentDateTimeMillis();
                     blrapnMsgSender() <- glnCustomer(ei);
@@ -582,7 +587,7 @@ signAndSendCustomerECreditNote(ECreditNote c, STRING[100] login, STRING[100] pas
     IF isServer() THEN {
         TRY {
             IF login AND password AND url THEN {
-                IF EDSServiceCustomer(provider,c) THEN {
+                IF EDSServiceCustomer(provider, c, TRUE) THEN {
                     LOCAL error = TEXT();
                     error() <- '';
                     IF NOT length(glnSupplier(c)) > 0 THEN error() <- error() + 'ECreditNote ' + actDifNumber(c) + ': Не заполнено поле \'GLN поставщика\'\n';
@@ -710,7 +715,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                             TRY{ mkdir(archiveDir + '/sent/invoices/' + toChar(currentDate(),'yyyyMMdd')); }
                             WRITE contentSubXML() TO archiveDir + '/sent/invoices/' + toChar(currentDate(),'yyyyMMdd') + '/' + 'blrapn-' + toChar(blrapnDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                         }
-                        IF EDSServiceCustomer(provider, ec) THEN {
+                        IF EDSServiceCustomer(provider, ec, NULL) THEN {
                             name() <- 'blrapn-' + toChar(blrapnDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                             documentType() <- 'BLRAPN';
                             getSignedDocumentCustomer(provider, ec, contentSubXML(), NULL);
@@ -838,7 +843,7 @@ signAndSendBlrapnCustomerECreditNote(ECreditNote ec, STRING[100] login, STRING[1
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceCustomer(provider, ec) THEN {
+                IF EDSServiceCustomer(provider, ec, TRUE) THEN {
                     LOCAL contentSubXML = FILE();
                     blrapnDateTime() <- currentDateTimeMillis();
                     blrapnMsgSender() <- glnCustomer(ec);
@@ -929,7 +934,7 @@ overReceiveBlrapn (ECreditNoteMessage m, STRING[100] login, STRING[100] password
         dateNoticeCustomer(eCreditNote(m)) <- blrapnDateTime();
 
         IF NOT disableAutoBlrapn() THEN {
-            IF EDSServiceCustomer(provider, eCreditNote(m)) THEN {
+            IF EDSServiceCustomer(provider, eCreditNote(m), NULL) THEN {
                 LOCAL contentSubXML = FILE();
                 blrapnDateTime() <- currentDateTimeMillis();
                 blrapnMsgSender() <- glnCustomer(eCreditNote(m));

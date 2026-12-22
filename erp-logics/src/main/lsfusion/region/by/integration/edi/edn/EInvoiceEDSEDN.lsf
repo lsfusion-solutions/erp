@@ -4,11 +4,11 @@ REQUIRE EInvoiceEDS, EDSEDN;
 
 NAMESPACE EDN;
 
-aliasEDSServiceCustomer (EInvoice i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(customerStock(i)), aliasEDSService(customer(i));
-passwordEDSServiceCustomer (EInvoice i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(customerStock(i)), passwordEDSService(customer(i));
+aliasEDSServiceCustomer (EInvoice i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(customerStock(i)), (aliasEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSService(customer(i))));
+passwordEDSServiceCustomer (EInvoice i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(customerStock(i)), (passwordEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSService(customer(i))));
 
-aliasEDSServiceSupplier (EInvoice i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(supplierStock(i)), aliasEDSService(supplier(i));
-passwordEDSServiceSupplier (EInvoice i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(supplierStock(i)), passwordEDSService(supplier(i));
+aliasEDSServiceSupplier (EInvoice i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(supplierStock(i)), (aliasEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSService(supplier(i))));
+passwordEDSServiceSupplier (EInvoice i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(supplierStock(i)), (passwordEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSService(supplier(i))));
 
 //docudrive-прокси
 sendRequestEDS(FILE file, EDSService EDSService) {
@@ -21,29 +21,40 @@ sendPostRequestCloud(STRING url, FILE file, LegalEntity l) {
     sendRequestEDI(loginProfileEDN(l), passwordProfileEDN(l), (urlApiProfileEDN(l) + url), file, TRUE, NULL);
 }
 
+useInteractiveEDSService(STRING[100] provider) += WHEN provider == 'EDN' AND NOT useExternalApplication() THEN TRUE;
+
 EDSServiceCustomer(STRING[100] provider, EInvoice i) += WHEN provider == 'EDN' AND i IS EInvoice AND NOT useExternalApplication()
     THEN OVERRIDE EDSService(currentUser()), EDSService(customerStock(i)), EDSService(customer(i));
+interactiveEDSServiceCustomer(STRING[100] provider, EInvoice i) += WHEN provider == 'EDN' AND i IS EInvoice AND NOT useExternalApplication()
+    THEN OVERRIDE EDSService(currentUser()), EDSService(customerStock(i)), (EDSService(customer(i)) IF NOT notInteractiveEDSService(customer(i)));
 
 getSignedDocumentCustomer(STRING[100] provider, EInvoice eInvoice, FILE contentSubXML, BOOLEAN interactive) + {
     IF provider == 'EDN' AND NOT useExternalApplication() THEN {
+        signError() <- NULL;
+        signResult() <- NULL;
         LOCAL EDSService = EDSService ();
         LOCAL isAutoApn = BOOLEAN ();
-        IF NOT disableAutoBlrapn() AND NOT interactive THEN {
+        IF NOT disableAutoBlrapn() AND EDSService(customer(eInvoice)) AND NOT interactive THEN {
             //если включено авто подтверждение то подписываем ключом организации
             EDSService() <- EDSService(customer(eInvoice));
             isAutoApn() <- TRUE;
         } ELSE {
-            EDSService() <- EDSServiceCustomer(provider, eInvoice);
+            EDSService() <- EDSServiceCustomer(provider, eInvoice, interactive);
+        }
+        IF NOT EDSService() THEN {
+            signError() <- 'Не заданы параметры EDSService';
+            RETURN;
         }
 
         IF edsApplication(EDSService()) == EDSApplication.docudriveProxy THEN {
-            signError() <- NULL;
-            signResult() <- NULL;
-
             LOCAL xml = FILE();
             data() <- XMLFILE(contentSubXML);
-            cryptoContainerId() <- IF isAutoApn() THEN aliasEDSService(customer(eInvoice)) ELSE aliasEDSServiceCustomer(eInvoice);
-            cryptoContainerPassword() <- IF isAutoApn() THEN passwordEDSService(customer(eInvoice)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(eInvoice));
+            cryptoContainerId() <- IF isAutoApn() THEN aliasEDSService(customer(eInvoice)) ELSE aliasEDSServiceCustomer(eInvoice, interactive);
+            cryptoContainerPassword() <- IF isAutoApn() THEN passwordEDSService(customer(eInvoice)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(eInvoice, interactive));
+            IF NOT (cryptoContainerId() AND cryptoContainerPassword()) THEN {
+                signError() <- 'Не задан контейнер или пароль ключа ЭЦП';
+                RETURN;
+            }
             EXPORT envelopeEDN XML TO xml;
             sendRequestEDS(xml(), EDSService());
             IMPORT envelopeResponseEDN FROM sendRequestEDIResponse();
@@ -81,7 +92,7 @@ getSignedDocumentCustomer(STRING[100] provider, EInvoice eInvoice, FILE contentS
                     signError() <- OVERRIDE error(), message();
                 }
             } ELSE {
-                MESSAGE 'Заполните имя пользователя/пароль/адрес REST API для организации';
+                signError() <- 'Заполните имя пользователя/пароль/адрес REST API для организации';
             }
         } 
     }
@@ -89,27 +100,36 @@ getSignedDocumentCustomer(STRING[100] provider, EInvoice eInvoice, FILE contentS
 
 EDSServiceSupplier(STRING[100] provider, EInvoice i) += WHEN provider == 'EDN' AND i IS EInvoice AND NOT useExternalApplication()
     THEN OVERRIDE EDSService(currentUser()), EDSService(supplierStock(i)), EDSService(supplier(i));
+interactiveEDSServiceSupplier(STRING[100] provider, EInvoice i) += WHEN provider == 'EDN' AND i IS EInvoice AND NOT useExternalApplication()
+    THEN OVERRIDE EDSService(currentUser()), EDSService(supplierStock(i)), (EDSService(supplier(i)) IF NOT notInteractiveEDSService(supplier(i)));
 
 getSignedDocumentSupplier(STRING[100] provider, EInvoice eInvoice, FILE contentSubXML, BOOLEAN interactive) + {
     IF provider == 'EDN' AND NOT useExternalApplication() THEN {
+        signError() <- NULL;
+        signResult() <- NULL;
         LOCAL EDSService = EDSService ();
         LOCAL isAutoApn = BOOLEAN ();
-        IF NOT disableAutoBlrapn() AND NOT interactive THEN {
+        IF NOT disableAutoBlrapn() AND EDSService(supplier(eInvoice)) AND NOT interactive THEN {
             //если включено авто подтверждение то подписываем ключом организации
             EDSService() <- EDSService(supplier(eInvoice));
             isAutoApn() <- TRUE;
         } ELSE {
-            EDSService() <- EDSServiceSupplier(provider, eInvoice);
+            EDSService() <- EDSServiceSupplier(provider, eInvoice, interactive);
+        }
+        IF NOT EDSService() THEN {
+            signError() <- 'Не заданы параметры EDSService';
+            RETURN;
         }
 
         IF edsApplication(EDSService()) == EDSApplication.docudriveProxy THEN {
-            signError() <- NULL;
-            signResult() <- NULL;
-
             LOCAL xml = FILE();
             data() <- XMLFILE(contentSubXML);
-            cryptoContainerId() <- IF isAutoApn() THEN aliasEDSService(supplier(eInvoice)) ELSE aliasEDSServiceSupplier(eInvoice);
-            cryptoContainerPassword() <- IF isAutoApn() THEN passwordEDSService(supplier(eInvoice)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(eInvoice));
+            cryptoContainerId() <- IF isAutoApn() THEN aliasEDSService(supplier(eInvoice)) ELSE aliasEDSServiceSupplier(eInvoice, interactive);
+            cryptoContainerPassword() <- IF isAutoApn() THEN passwordEDSService(supplier(eInvoice)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(eInvoice, interactive));
+            IF NOT (cryptoContainerId() AND cryptoContainerPassword()) THEN {
+                signError() <- 'Не задан контейнер или пароль ключа ЭЦП';
+                RETURN;
+            }
             EXPORT envelopeEDN XML TO xml;
             sendRequestEDS(xml(), EDSService());
             IMPORT envelopeResponseEDN FROM sendRequestEDIResponse();
@@ -147,74 +167,105 @@ getSignedDocumentSupplier(STRING[100] provider, EInvoice eInvoice, FILE contentS
                     signError() <- OVERRIDE error(), message();
                 }
             } ELSE {
-                MESSAGE 'Заполните имя пользователя/пароль/адрес REST API для организации';
+                signError() <- 'Заполните имя пользователя/пароль/адрес REST API для организации';
             }
         }
     }
 }
 
 //акты
-aliasEDSServiceCustomer (ECreditNote i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(customerStock(i)), aliasEDSService(customer(i));
-passwordEDSServiceCustomer (ECreditNote i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(customerStock(i)), passwordEDSService(customer(i));
+aliasEDSServiceCustomer (ECreditNote i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(customerStock(i)), (aliasEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSService(customer(i))));
+passwordEDSServiceCustomer (ECreditNote i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(customerStock(i)), (passwordEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSService(customer(i))));
 
 EDSServiceCustomer(STRING[100] provider, ECreditNote i) += WHEN provider == 'EDN' AND i IS ECreditNote AND NOT useExternalApplication()
     THEN OVERRIDE EDSService(currentUser()), EDSService(customerStock(i)), EDSService(customer(i));
+interactiveEDSServiceCustomer(STRING[100] provider, ECreditNote i) += WHEN provider == 'EDN' AND i IS ECreditNote AND NOT useExternalApplication()
+    THEN OVERRIDE EDSService(currentUser()), EDSService(customerStock(i)), (EDSService(customer(i)) IF NOT notInteractiveEDSService(customer(i)));
 
-sendRequestEDSCustomer(STRING[100] provider, ECreditNote e, FILE file) {
-    sendRequestEDI(NULL, NULL, ('http://' + host(EDSServiceCustomer(provider,e)) + ':' + port(EDSServiceCustomer(provider,e))  + '/webservice/soap?wsdl'), file, NULL, client(EDSServiceCustomer(provider,e)) );
-}
 getSignedDocumentCustomer(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive) + {
-    IF edsApplication(EDSServiceCustomer(provider, e)) == EDSApplication.docudriveProxy THEN {
+    IF provider == 'EDN' AND NOT useExternalApplication() THEN {
         signError() <- NULL;
         signResult() <- NULL;
-
-        LOCAL xml = FILE();
-        data() <- XMLFILE(contentSubXML);
-        cryptoContainerId() <- aliasEDSServiceCustomer(e);
-        cryptoContainerPassword() <- (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e));
-        EXPORT envelopeEDN XML TO xml;
-        sendRequestEDSCustomer(provider, e, xml());
-        IMPORT envelopeResponseEDN FROM sendRequestEDIResponse();
-
-        signError() <- (CONCAT ' ', result(), fileName()) IF INTEGER (result()) > 0;
-        IF fileData() THEN {
-            fileToString(FILE(fileData()));
-            encodeBase64(resultString());
-            signResult() <- encodedBase64();
+        LOCAL EDSService = EDSService ();
+        LOCAL isAutoApn = BOOLEAN ();
+        IF NOT disableAutoBlrapn() AND EDSService(customer(e)) AND NOT interactive THEN {
+            EDSService() <- EDSService(customer(e));
+            isAutoApn() <- TRUE;
+        } ELSE {
+            EDSService() <- EDSServiceCustomer(provider, e, interactive);
         }
-        RETURN;
+        IF NOT EDSService() THEN {
+            signError() <- 'Не заданы параметры EDSService';
+            RETURN;
+        }
+        IF edsApplication(EDSService()) == EDSApplication.docudriveProxy THEN {
+            LOCAL xml = FILE();
+            data() <- XMLFILE(contentSubXML);
+            cryptoContainerId() <- IF isAutoApn() THEN aliasEDSService(customer(e)) ELSE aliasEDSServiceCustomer(e, interactive);
+            cryptoContainerPassword() <- IF isAutoApn() THEN passwordEDSService(customer(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e, interactive));
+            IF NOT (cryptoContainerId() AND cryptoContainerPassword()) THEN {
+                signError() <- 'Не задан контейнер или пароль ключа ЭЦП';
+                RETURN;
+            }
+            EXPORT envelopeEDN XML TO xml;
+            sendRequestEDS(xml(), EDSService());
+            IMPORT envelopeResponseEDN FROM sendRequestEDIResponse();
+
+            signError() <- (CONCAT ' ', result(), fileName()) IF INTEGER (result()) > 0;
+            IF fileData() THEN {
+                fileToString(FILE(fileData()));
+                encodeBase64(resultString());
+                signResult() <- encodedBase64();
+            }
+            RETURN;
+        }
     }
 }
 
-aliasEDSServiceSupplier (ECreditNote i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(supplier(i)); 
-passwordEDSServiceSupplier (ECreditNote i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(supplier(i));
+aliasEDSServiceSupplier (ECreditNote i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), (aliasEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSService(supplier(i))));
+passwordEDSServiceSupplier (ECreditNote i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), (passwordEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSService(supplier(i))));
 
 EDSServiceSupplier(STRING[100] provider, ECreditNote i) += WHEN provider == 'EDN' AND i IS ECreditNote AND NOT useExternalApplication()
     THEN OVERRIDE EDSService(currentUser()), EDSService(supplier(i));
-
-sendRequestEDSSupplier(STRING[100] provider, ECreditNote e, FILE file) {
-    sendRequestEDI(NULL, NULL, ('http://' + host(EDSServiceSupplier(provider,e)) + ':' + port(EDSServiceSupplier(provider,e)) + '/webservice/soap?wsdl'), file, NULL, client(EDSServiceSupplier(provider,e)) );
-}
+interactiveEDSServiceSupplier(STRING[100] provider, ECreditNote i) += WHEN provider == 'EDN' AND i IS ECreditNote AND NOT useExternalApplication()
+    THEN OVERRIDE EDSService(currentUser()), (EDSService(supplier(i)) IF NOT notInteractiveEDSService(supplier(i)));
 
 getSignedDocumentSupplier(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive) + {
-    IF edsApplication(EDSServiceSupplier(provider, e)) == EDSApplication.docudriveProxy THEN {
+    IF provider == 'EDN' AND NOT useExternalApplication() THEN {
         signError() <- NULL;
         signResult() <- NULL;
-
-        LOCAL xml = FILE();
-        data() <- XMLFILE(contentSubXML);
-        cryptoContainerId() <- aliasEDSServiceSupplier(e);
-        cryptoContainerPassword() <- (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e));
-        EXPORT envelopeEDN XML TO xml;
-        sendRequestEDSSupplier(provider, e, xml());
-        IMPORT envelopeResponseEDN FROM sendRequestEDIResponse();
-
-        signError() <- (CONCAT ' ', result(), fileName()) IF INTEGER (result()) > 0;
-        IF fileData() THEN {
-            fileToString(FILE(fileData()));
-            encodeBase64(resultString());
-            signResult() <- encodedBase64();
+        LOCAL EDSService = EDSService ();
+        LOCAL isAutoApn = BOOLEAN ();
+        IF NOT disableAutoBlrapn() AND EDSService(supplier(e)) AND NOT interactive THEN {
+            EDSService() <- EDSService(supplier(e));
+            isAutoApn() <- TRUE;
+        } ELSE {
+            EDSService() <- EDSServiceSupplier(provider, e, interactive);
         }
-        RETURN;
+        IF NOT EDSService() THEN {
+            signError() <- 'Не заданы параметры EDSService';
+            RETURN;
+        }
+        IF edsApplication(EDSService()) == EDSApplication.docudriveProxy THEN {
+            LOCAL xml = FILE();
+            data() <- XMLFILE(contentSubXML);
+            cryptoContainerId() <- IF isAutoApn() THEN aliasEDSService(supplier(e)) ELSE aliasEDSServiceSupplier(e, interactive);
+            cryptoContainerPassword() <- IF isAutoApn() THEN passwordEDSService(supplier(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e, interactive));
+            IF NOT (cryptoContainerId() AND cryptoContainerPassword()) THEN {
+                signError() <- 'Не задан контейнер или пароль ключа ЭЦП';
+                RETURN;
+            }
+            EXPORT envelopeEDN XML TO xml;
+            sendRequestEDS(xml(), EDSService());
+            IMPORT envelopeResponseEDN FROM sendRequestEDIResponse();
+
+            signError() <- (CONCAT ' ', result(), fileName()) IF INTEGER (result()) > 0;
+            IF fileData() THEN {
+                fileToString(FILE(fileData()));
+                encodeBase64(resultString());
+                signResult() <- encodedBase64();
+            }
+            RETURN;
+        }
     }
 }

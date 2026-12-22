@@ -4,16 +4,22 @@ REQUIRE EInvoiceEDS, EDSTopBy, EDSCTT;
 
 NAMESPACE EDI;
 
-aliasEDSServiceCustomer (EInvoice i) = OVERRIDE aliasEDSService(currentUser()), extraAliasEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), aliasEDSService(customerStock(i)), extraAliasEDSService(customer(i)) IF useExtraAlias(customer(i)), aliasEDSService(customer(i));
-passwordEDSServiceCustomer (EInvoice i) = OVERRIDE passwordEDSService(currentUser()), extraPasswordEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), passwordEDSService(customerStock(i)), extraPasswordEDSService(customer(i)) IF useExtraAlias(customer(i)), passwordEDSService(customer(i));
+aliasEDSServiceCustomer (EInvoice i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), extraAliasEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), aliasEDSService(customerStock(i)), (extraAliasEDSService(customer(i)) IF useExtraAlias(customer(i)) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), (aliasEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+passwordEDSServiceCustomer (EInvoice i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), extraPasswordEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), passwordEDSService(customerStock(i)), (extraPasswordEDSService(customer(i)) IF useExtraAlias(customer(i)) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), (passwordEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
 
-aliasEDSServiceSupplier (EInvoice i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(supplierStock(i)), aliasEDSService(supplier(i));
-passwordEDSServiceSupplier (EInvoice i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(supplierStock(i)), passwordEDSService(supplier(i));
+aliasEDSServiceSupplier (EInvoice i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(supplierStock(i)), (aliasEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+passwordEDSServiceSupplier (EInvoice i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(supplierStock(i)), (passwordEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+
+useInteractiveEDSService(STRING[100] provider) += WHEN provider == 'TopBy' THEN TRUE;
 
 EDSServiceCustomer(STRING[100] provider, EInvoice i) += WHEN provider == 'TopBy' AND i IS EInvoice
     THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(customerStock(i)), EDSServiceTopBy(customer(i));
+interactiveEDSServiceCustomer(STRING[100] provider, EInvoice i) += WHEN provider == 'TopBy' AND i IS EInvoice
+    THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(customerStock(i)), (EDSServiceTopBy(customer(i)) IF NOT notInteractiveEDSServiceTopBy(customer(i)));
 EDSServiceSupplier(STRING[100] provider, EInvoice i) += WHEN provider == 'TopBy' AND i IS EInvoice
     THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(supplierStock(i)), EDSServiceTopBy(supplier(i));
+interactiveEDSServiceSupplier(STRING[100] provider, EInvoice i) += WHEN provider == 'TopBy' AND i IS EInvoice
+    THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(supplierStock(i)), (EDSServiceTopBy(supplier(i)) IF NOT notInteractiveEDSServiceTopBy(supplier(i)));
 
 getAcknowledgement(STRING Xml) = FORMULA 'substring($1, \'(<Acknowledgement>.*?</Acknowledgement>)\')';
 getActdif(STRING Xml) = FORMULA 'substring($1, \'(<Actdif>.*?</Actdif>)\')';
@@ -85,18 +91,19 @@ getSignedDocumentSupplier(STRING[100] provider, EInvoice e, FILE contentSubXML, 
         EDSService() <- EDSServiceTopBy(supplier(e));
         isAutoApn() <- TRUE;
     } ELSE {
-        EDSService() <- EDSServiceSupplier(provider, e);
+        EDSService() <- EDSServiceSupplier(provider, e, interactive);
     }
     IF edsApplication(EDSService()) == EDSApplication.sccp THEN {
-        IF aliasEDSServiceSupplier(e) AND (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e)) THEN {
-            keyID() <- IF isAutoApn() THEN aliasEDSService(supplier(e)) ELSE  aliasEDSServiceSupplier(e);
-            password() <-  IF isAutoApn() THEN passwordEDSService(supplier(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e));
-            beforeSignSupplier(provider, e, EDSServiceSupplier(provider,e), interactive);
-            IF NOT stopSign() THEN sign(contentSubXML, EDSServiceSupplier(provider,e), NULL);
+        signError() <- NULL;
+        signResult() <- NULL;
+        keyID() <- IF isAutoApn() THEN aliasEDSService(supplier(e)) ELSE aliasEDSServiceSupplier(e, interactive);
+        password() <- IF isAutoApn() THEN passwordEDSService(supplier(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e, interactive));
+        IF keyID() AND password() THEN {
+            beforeSignSupplier(provider, e, EDSService(), interactive);
+            IF NOT stopSign() THEN sign(contentSubXML, EDSService(), NULL);
+            ELSE signError() <- OVERRIDE signError(), 'Подписание прервано';
         } ELSE {
-            IF interactive THEN {
-                MESSAGE provider + ' Документ ' + deliveryNoteNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
-            }
+            signError() <- 'Alias или Пароль ключа не задан';
             logToFile('edi', provider + ' error: Alias or Password for key not found');
         }
         RETURN;
@@ -112,18 +119,19 @@ getSignedDocumentCustomer(STRING[100] provider, EInvoice e, FILE contentSubXML, 
         EDSService() <- EDSServiceTopBy(customer(e));
         isAutoApn() <- TRUE;
     } ELSE {
-        EDSService() <- EDSServiceCustomer(provider, e);
+        EDSService() <- EDSServiceCustomer(provider, e, interactive);
     }
     IF edsApplication(EDSService()) == EDSApplication.sccp THEN {
-        IF aliasEDSServiceCustomer(e) AND (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e)) THEN {
-            keyID() <- IF isAutoApn() THEN aliasEDSService(customer(e)) ELSE  aliasEDSServiceCustomer(e);
-            password() <- IF isAutoApn() THEN passwordEDSService(customer(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e));
+        signError() <- NULL;
+        signResult() <- NULL;
+        keyID() <- IF isAutoApn() THEN aliasEDSService(customer(e)) ELSE aliasEDSServiceCustomer(e, interactive);
+        password() <- IF isAutoApn() THEN passwordEDSService(customer(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e, interactive));
+        IF keyID() AND password() THEN {
             beforeSignCustomer(provider, e, EDSService(), interactive);
             IF NOT stopSign() THEN sign(contentSubXML, EDSService(), NULL);
+            ELSE signError() <- OVERRIDE signError(), 'Подписание прервано';
         } ELSE {
-            IF interactive THEN {
-                MESSAGE provider + ' Документ ' + deliveryNoteNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
-            }
+            signError() <- 'Alias или Пароль ключа не задан';
             logToFile('edi', provider + ' error: Alias or Password for key not found');
         }
         RETURN;
@@ -131,27 +139,39 @@ getSignedDocumentCustomer(STRING[100] provider, EInvoice e, FILE contentSubXML, 
 }
 
 //акты
-aliasEDSServiceCustomer (ECreditNote i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(customerStock(i)), aliasEDSService(customer(i));
-passwordEDSServiceCustomer (ECreditNote i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(customerStock(i)), passwordEDSService(customer(i));
+aliasEDSServiceCustomer (ECreditNote i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(customerStock(i)), (aliasEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+passwordEDSServiceCustomer (ECreditNote i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(customerStock(i)), (passwordEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
 
-aliasEDSServiceSupplier (ECreditNote i) = OVERRIDE aliasEDSService(currentUser()), aliasEDSService(supplier(i)); //aliasEDSService(supplierStock(i)), 
-passwordEDSServiceSupplier (ECreditNote i) = OVERRIDE passwordEDSService(currentUser()), passwordEDSService(supplier(i));//passwordEDSService(supplierStock(i)), 
+aliasEDSServiceSupplier (ECreditNote i, BOOLEAN interactive) = OVERRIDE aliasEDSService(currentUser()), (aliasEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+passwordEDSServiceSupplier (ECreditNote i, BOOLEAN interactive) = OVERRIDE passwordEDSService(currentUser()), (passwordEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
 
 EDSServiceCustomer(STRING[100] provider, ECreditNote i) += WHEN provider == 'TopBy' AND i IS ECreditNote
     THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(customerStock(i)), EDSServiceTopBy(customer(i));
+interactiveEDSServiceCustomer(STRING[100] provider, ECreditNote i) += WHEN provider == 'TopBy' AND i IS ECreditNote
+    THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(customerStock(i)), (EDSServiceTopBy(customer(i)) IF NOT notInteractiveEDSServiceTopBy(customer(i)));
 EDSServiceSupplier(STRING[100] provider, ECreditNote i) += WHEN provider == 'TopBy' AND i IS ECreditNote
     THEN OVERRIDE EDSServiceTopBy(currentUser()), EDSServiceTopBy(supplier(i)); //EDSServiceTopBy(supplierStock(i)), 
+interactiveEDSServiceSupplier(STRING[100] provider, ECreditNote i) += WHEN provider == 'TopBy' AND i IS ECreditNote
+    THEN OVERRIDE EDSServiceTopBy(currentUser()), (EDSServiceTopBy(supplier(i)) IF NOT notInteractiveEDSServiceTopBy(supplier(i)));
 
 getSignedDocumentCustomer(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive) + {
-    IF edsApplication(EDSServiceCustomer(provider, e)) == EDSApplication.sccp THEN {
-        IF aliasEDSServiceCustomer(e) AND (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e)) THEN {
-            keyID() <- aliasEDSServiceCustomer(e);
-            password() <- (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e));
-            sign(contentSubXML, EDSServiceCustomer(provider,e), IF documentType() == 'BLRAPN' THEN NULL ELSE 0);
+    LOCAL EDSService = EDSService ();
+    LOCAL isAutoApn = BOOLEAN ();
+    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(customer(e)) AND NOT interactive THEN {
+        EDSService() <- EDSServiceTopBy(customer(e));
+        isAutoApn() <- TRUE;
+    } ELSE {
+        EDSService() <- EDSServiceCustomer(provider, e, interactive);
+    }
+    IF edsApplication(EDSService()) == EDSApplication.sccp THEN {
+        signError() <- NULL;
+        signResult() <- NULL;
+        keyID() <- IF isAutoApn() THEN aliasEDSService(customer(e)) ELSE aliasEDSServiceCustomer(e, interactive);
+        password() <- IF isAutoApn() THEN passwordEDSService(customer(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceCustomer(e, interactive));
+        IF keyID() AND password() THEN {
+            sign(contentSubXML, EDSService(), IF documentType() == 'BLRAPN' THEN NULL ELSE 0);
         } ELSE {
-            IF interactive THEN {
-                MESSAGE provider + ' Документ ' + actDifNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
-            }
+            signError() <- 'Alias или Пароль ключа не задан';
             logToFile('edi', provider + ' error: Alias or Password for key not found');
         }
         RETURN;
@@ -159,15 +179,23 @@ getSignedDocumentCustomer(STRING[100] provider, ECreditNote e, FILE contentSubXM
 }
 
 getSignedDocumentSupplier(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive) + {
-    IF edsApplication(EDSServiceSupplier(provider, e)) == EDSApplication.sccp THEN {
-        IF aliasEDSServiceSupplier(e) AND (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e)) THEN {
-            keyID() <- aliasEDSServiceSupplier(e);
-            password() <- (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e));
-            sign(contentSubXML, EDSServiceSupplier(provider,e), IF documentType() == 'BLRAPN' THEN NULL ELSE 1);
+    LOCAL EDSService = EDSService ();
+    LOCAL isAutoApn = BOOLEAN ();
+    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(supplier(e)) AND NOT interactive THEN {
+        EDSService() <- EDSServiceTopBy(supplier(e));
+        isAutoApn() <- TRUE;
+    } ELSE {
+        EDSService() <- EDSServiceSupplier(provider, e, interactive);
+    }
+    IF edsApplication(EDSService()) == EDSApplication.sccp THEN {
+        signError() <- NULL;
+        signResult() <- NULL;
+        keyID() <- IF isAutoApn() THEN aliasEDSService(supplier(e)) ELSE aliasEDSServiceSupplier(e, interactive);
+        password() <- IF isAutoApn() THEN passwordEDSService(supplier(e)) ELSE (OVERRIDE passwordEDSService(), passwordEDSServiceSupplier(e, interactive));
+        IF keyID() AND password() THEN {
+            sign(contentSubXML, EDSService(), IF documentType() == 'BLRAPN' THEN NULL ELSE 1);
         } ELSE {
-            IF interactive THEN {
-                MESSAGE provider + ' Документ ' + actDifNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
-            }
+            signError() <- 'Alias или Пароль ключа не задан';
             logToFile('edi', provider + ' error: Alias or Password for key not found');
         }
         RETURN;
@@ -176,16 +204,13 @@ getSignedDocumentSupplier(STRING[100] provider, ECreditNote e, FILE contentSubXM
 
 //V2
 
-EDSServiceCustomerV2 (EInvoice i) = OVERRIDE EDSServiceTopBy(profile(customer(i))) IF useProfileKey(profile(customer(i))), EDSServiceTopBy(customerStock(i)), EDSServiceTopBy(customer(i));
-aliasEDSServiceCustomerV2 (EInvoice i) = OVERRIDE aliasEDSService(profile(customer(i))) IF useProfileKey(profile(customer(i))), extraAliasEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), aliasEDSService(customerStock(i)), extraAliasEDSService(customer(i)) IF useExtraAlias(customer(i)), aliasEDSService(customer(i));
-passwordEDSServiceCustomerV2 (EInvoice i) = OVERRIDE passwordEDSService(profile(customer(i))) IF useProfileKey(profile(customer(i))), extraPasswordEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), passwordEDSService(customerStock(i)), extraPasswordEDSService(customer(i)) IF useExtraAlias(customer(i)), passwordEDSService(customer(i));
+EDSServiceCustomerV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (EDSServiceTopBy(currentUser()) IF interactive), (EDSServiceTopBy(profile(customer(i))) IF useProfileKey(profile(customer(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), EDSServiceTopBy(customerStock(i)), (EDSServiceTopBy(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+aliasEDSServiceCustomerV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (aliasEDSService(currentUser()) IF interactive), (aliasEDSService(profile(customer(i))) IF useProfileKey(profile(customer(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), extraAliasEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), aliasEDSService(customerStock(i)), (extraAliasEDSService(customer(i)) IF useExtraAlias(customer(i)) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), (aliasEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+passwordEDSServiceCustomerV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (passwordEDSService() IF interactive), (passwordEDSService(currentUser()) IF interactive), (passwordEDSService(profile(customer(i))) IF useProfileKey(profile(customer(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), extraPasswordEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), passwordEDSService(customerStock(i)), (extraPasswordEDSService(customer(i)) IF useExtraAlias(customer(i)) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), (passwordEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
 
-EDSServiceSupplierV2 (EInvoice i) = OVERRIDE EDSServiceTopBy(profile(supplier(i))) IF useProfileKey(profile(supplier(i))), EDSServiceTopBy(supplierStock(i)), EDSServiceTopBy(supplier(i));
-aliasEDSServiceSupplierV2 (EInvoice i) = OVERRIDE aliasEDSService(profile(supplier(i))) IF useProfileKey(profile(supplier(i))), aliasEDSService(supplierStock(i)), aliasEDSService(supplier(i));
-passwordEDSServiceSupplierV2 (EInvoice i) = OVERRIDE passwordEDSService(profile(supplier(i))) IF useProfileKey(profile(supplier(i))), passwordEDSService(supplierStock(i)), passwordEDSService(supplier(i));
-
-EDSServiceCustomerV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (EDSServiceTopBy(currentUser()) IF interactive), EDSServiceCustomerV2(i);
-EDSServiceSupplierV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (EDSServiceTopBy(currentUser()) IF interactive), EDSServiceSupplierV2(i);
+EDSServiceSupplierV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (EDSServiceTopBy(currentUser()) IF interactive), (EDSServiceTopBy(profile(supplier(i))) IF useProfileKey(profile(supplier(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i)))), EDSServiceTopBy(supplierStock(i)), (EDSServiceTopBy(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+aliasEDSServiceSupplierV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (aliasEDSService(currentUser()) IF interactive), (aliasEDSService(profile(supplier(i))) IF useProfileKey(profile(supplier(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i)))), aliasEDSService(supplierStock(i)), (aliasEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+passwordEDSServiceSupplierV2 (EInvoice i, BOOLEAN interactive) = OVERRIDE (passwordEDSService() IF interactive), (passwordEDSService(currentUser()) IF interactive), (passwordEDSService(profile(supplier(i))) IF useProfileKey(profile(supplier(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i)))), passwordEDSService(supplierStock(i)), (passwordEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
 
 getSignedDocumentCustomerV2 (STRING[100] provider, EInvoice e, STRING s, BOOLEAN interactive) + {
     IF provider == 'TopBy' THEN {
@@ -196,8 +221,8 @@ getSignedDocumentCustomerV2 (STRING[100] provider, EInvoice e, STRING s, BOOLEAN
         IF edsApplication(edsService()) == EDSApplication.sccp THEN {
             LOCAL alias = STRING[150] ();
             LOCAL pass = STRING[100] ();
-            alias() <- OVERRIDE (aliasEDSService(currentUser()) IF interactive), aliasEDSServiceCustomerV2(e);
-            pass() <- OVERRIDE (passwordEDSService() IF interactive), (passwordEDSService(currentUser()) IF interactive), passwordEDSServiceCustomerV2(e);
+            alias() <- aliasEDSServiceCustomerV2(e, interactive);
+            pass() <- passwordEDSServiceCustomerV2(e, interactive);
             IF alias() AND pass() THEN {
                 keyID() <- alias();
                 password() <- pass();
@@ -223,8 +248,8 @@ getSignedDocumentSupplierV2 (STRING[100] provider, EInvoice e, STRING s, BOOLEAN
         IF edsApplication(edsService()) == EDSApplication.sccp THEN {
             LOCAL alias = STRING[150] ();
             LOCAL pass = STRING[100] ();
-            alias() <- OVERRIDE (aliasEDSService(currentUser()) IF interactive), aliasEDSServiceSupplierV2(e);
-            pass() <- OVERRIDE (passwordEDSService() IF interactive), (passwordEDSService(currentUser()) IF interactive), passwordEDSServiceSupplierV2(e);
+            alias() <- aliasEDSServiceSupplierV2(e, interactive);
+            pass() <- passwordEDSServiceSupplierV2(e, interactive);
             IF alias() AND pass() THEN {
                 keyID() <- alias();
                 password() <- pass();

@@ -126,7 +126,7 @@ signAndSendSupplierEInvoice (EInvoice ei, STRING[100] login, STRING[100] passwor
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceSupplier(provider,ei) THEN {
+                IF EDSServiceSupplier(provider, ei, TRUE) THEN {
                     IF error() == '' THEN {
                         LOCAL contentSubXML = FILE();
                         exportBlrwblDateTime() <- currentDateTimeMillis();
@@ -220,7 +220,7 @@ signAndSendSupplierEInvoiceTN2(EInvoice ei, STRING[100] login, STRING[100] passw
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceSupplier(provider,ei) THEN {
+                IF EDSServiceSupplier(provider, ei, TRUE) THEN {
                     IF error() == '' THEN {
                         LOCAL contentSubXML = FILE();
                         exportBlrdlnDateTime() <- currentDateTimeMillis();
@@ -315,7 +315,7 @@ signAndSendBlrapnSupplierEInvoice (EInvoice ei, STRING[100] login, STRING[100] p
     IF isServer() THEN {
         TRY {
             IF login AND password THEN {
-                IF EDSServiceSupplier(provider,ei) THEN {
+                IF EDSServiceSupplier(provider, ei, interactive) THEN {
                     LOCAL contentSubXML = FILE();
                     blrapnDateTime() <- currentDateTimeMillis();
                     blrapnMsgSender() <- glnSupplier(ei);
@@ -339,7 +339,7 @@ signAndSendBlrapnSupplierEInvoice (EInvoice ei, STRING[100] login, STRING[100] p
                     
                     name() <- 'blrapn-' + toChar(blrapnDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                     documentType() <- 'BLRAPN';
-                    getSignedDocumentSupplier(provider, ei, contentSubXML(), TRUE);
+                    getSignedDocumentSupplier(provider, ei, contentSubXML(), interactive);
                     IF signError() THEN {
                         logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice error: BLRAPN ' + deliveryNoteNumber(ei) + ' не подписан. Ошибка: ' + signError());
                         IF interactive THEN MESSAGE provider + ' (' + login + ') Извещение о прочтении накладной не выгружено: BLRAPN ' + deliveryNoteNumber(ei) + ' не подписан. Ошибка: ' + signError() NOWAIT;
@@ -368,6 +368,7 @@ signAndSendBlrapnSupplierEInvoice (EInvoice ei, STRING[100] login, STRING[100] p
                         } ELSE {
                             logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice ' + deliveryNoteNumber(ei) + ' request succeeded');
                             IF interactive THEN MESSAGE provider + ' (' + login + ') Извещение о прочтении накладной ' + deliveryNoteNumber(ei) + ' выгружено' NOWAIT;
+                            autoBlrapnSent() <- TRUE;
                             NEWSESSION NESTED LOCAL {
                                 exportedBlrapnSupplier(ei) <- TRUE;
                                 NEW em = EInvoiceMessage {
@@ -380,8 +381,15 @@ signAndSendBlrapnSupplierEInvoice (EInvoice ei, STRING[100] login, STRING[100] p
                                     XMLPath(em) <- outputDir + '/sent/invoices/' + toChar(currentDate(),'yyyyMMdd') + '/' + 'blrapn-' + toChar(blrapnDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                                 }
                                 APPLY NESTED LOCAL;
+                                IF canceled() THEN {
+                                    logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice ' + deliveryNoteNumber(ei) + ': apply canceled ' + applyMessage());
+                                }
                             }
                         }
+                    } ELSE {
+                        logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice error: BLRAPN ' + deliveryNoteNumber(ei) + ' не подписан: служба подписи не вернула ни результата, ни ошибки');
+                        IF interactive THEN MESSAGE provider + ' (' + login + ') Извещение о прочтении накладной не выгружено: BLRAPN ' + deliveryNoteNumber(ei) + ' не подписан' NOWAIT;
+                        sendBlrapnFault() <- TRUE;
                     }
                 } ELSE {
                     logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice: не заданы параметры EDSService');
@@ -432,7 +440,7 @@ overReceiveBlrapn (EInvoiceMessage m, STRING[100] login, STRING[100] password, T
                 sendAutoBlrapn2651SupplierV2(eInvoice(m), provider);
                 IF sendBlrapnFault() THEN disableConfirmation(m) <- TRUE;
                 ELSE autoBlrapnSent() <- TRUE;
-            } ELSE IF EDSServiceSupplier(provider, eInvoice(m)) THEN {
+            } ELSE IF EDSServiceSupplier(provider, eInvoice(m), NULL) THEN {
                 LOCAL contentSubXML = FILE();
                 blrapnDateTime() <- currentDateTimeMillis();
                 blrapnMsgSender() <- glnSupplier(eInvoice(m));
@@ -497,9 +505,13 @@ overReceiveBlrapn (EInvoiceMessage m, STRING[100] login, STRING[100] password, T
                             XMLPath(em) <- archiveDir + '/sent/invoices/' + toChar(currentDate(),'yyyyMMdd') + '/' + 'blrapn-' + toChar(blrapnDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                         }
                     }
+                } ELSE {
+                    logToFile('edi', provider + ' (' + login + ') Parse Message ' + number(m) + ' error: BLRAPN ' + deliveryNoteNumber(eInvoice(m)) + ' не подписан: служба подписи не вернула ни результата, ни ошибки');
+                    disableConfirmation(m) <- TRUE;
                 }
             } ELSE {
                 logToFile('edi', provider + ' (' + login + ') SendBlrapnEInvoice ' + deliveryNoteNumber(eInvoice(m)) + ' error: не заданы параметры EDSService');
+                disableConfirmation(m) <- TRUE;
             }
         } 
     }

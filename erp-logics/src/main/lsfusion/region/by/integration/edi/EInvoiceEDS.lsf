@@ -4,9 +4,21 @@ REQUIRE EInvoice, EDS;
 
 NAMESPACE EDI;
 
+useInteractiveEDSService = ABSTRACT CASE BOOLEAN (STRING[100]);
+
 EDSServiceCustomer = ABSTRACT CASE EDSService (STRING[100], EInvoice);
+interactiveEDSServiceCustomer = ABSTRACT CASE EDSService (STRING[100], EInvoice);
+EDSServiceCustomer (STRING[100] provider, EInvoice i, BOOLEAN interactive) =
+    IF interactive AND useInteractiveEDSService(provider)
+    THEN interactiveEDSServiceCustomer(provider, i)
+    ELSE EDSServiceCustomer(provider, i);
 
 EDSServiceSupplier = ABSTRACT CASE EDSService (STRING[100], EInvoice);
+interactiveEDSServiceSupplier = ABSTRACT CASE EDSService (STRING[100], EInvoice);
+EDSServiceSupplier (STRING[100] provider, EInvoice i, BOOLEAN interactive) =
+    IF interactive AND useInteractiveEDSService(provider)
+    THEN interactiveEDSServiceSupplier(provider, i)
+    ELSE EDSServiceSupplier(provider, i);
 
 //STRING[100] provider, EInvoice eInvoice, FILE contentSubXML, BOOLEAN interactive
 getSignedDocumentSupplier ABSTRACT LIST FIRST (STRING[100], EInvoice, FILE, BOOLEAN);
@@ -16,8 +28,18 @@ getSignedDocumentCustomer ABSTRACT LIST FIRST (STRING[100], EInvoice, FILE, BOOL
 
 
 EDSServiceCustomer = ABSTRACT CASE EDSService (STRING[100], ECreditNote);
+interactiveEDSServiceCustomer = ABSTRACT CASE EDSService (STRING[100], ECreditNote);
+EDSServiceCustomer (STRING[100] provider, ECreditNote i, BOOLEAN interactive) =
+    IF interactive AND useInteractiveEDSService(provider)
+    THEN interactiveEDSServiceCustomer(provider, i)
+    ELSE EDSServiceCustomer(provider, i);
 
 EDSServiceSupplier = ABSTRACT CASE EDSService (STRING[100], ECreditNote);
+interactiveEDSServiceSupplier = ABSTRACT CASE EDSService (STRING[100], ECreditNote);
+EDSServiceSupplier (STRING[100] provider, ECreditNote i, BOOLEAN interactive) =
+    IF interactive AND useInteractiveEDSService(provider)
+    THEN interactiveEDSServiceSupplier(provider, i)
+    ELSE EDSServiceSupplier(provider, i);
 
 //getSignedDocumentSupplier(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive)
 getSignedDocumentSupplier ABSTRACT LIST FIRST (STRING[100], ECreditNote, FILE, BOOLEAN);
