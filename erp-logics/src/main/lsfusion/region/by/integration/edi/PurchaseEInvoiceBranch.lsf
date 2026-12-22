@@ -13,7 +13,11 @@ EXTEND FORM eInvoices
     PROPERTIES nameSupplierOrder(e) READONLYIF isReadonly() BEFORE addressSupplier(e);
 
 WHEN SET(orderID(EInvoice ei) AND isHead(supplier(ei))) DO {
-    eOrder(ei) <- GROUP MAX EOrder o IF (number[Purchase.Order](o) == orderID(ei) OR (CONCAT '-', series[Purchase.Order](o), number[Purchase.Order](o)) == orderID(ei)) AND isOpened[Purchase.Order](o);
+    eOrder(ei) <- GROUP MAX EOrder o IF number[Purchase.Order](o) == orderID(ei) AND isOpened[Purchase.Order](o);
+    IF NOT eOrder(ei) AND isSubstring(orderID(ei), '-') THEN {
+        eOrder(ei) <- GROUP MAX EOrder o IF number[Purchase.Order](o) == STRING[48](substrFrom(orderID(ei), strpos(orderID(ei), '-') + 1))
+            AND series[Purchase.Order](o) == left(orderID(ei), strpos(orderID(ei), '-') - 1) AND isOpened[Purchase.Order](o);
+    }
 }
 
 overFilterSupplier(EInvoice ei) += supplier(eOrder(ei));
