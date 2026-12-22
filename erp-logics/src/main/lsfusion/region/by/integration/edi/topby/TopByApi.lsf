@@ -188,10 +188,12 @@ confirmMessage (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, ST
     confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation, TRUE);
 }
 
-//ошибка подтверждения одного сообщения не должна прерывать обработку остальных сообщений очереди (кроме отмены пользователем)
+//подтверждаем повторно даже при заполненном confirmedDateTime: раз провайдер снова вернул id в очереди, сообщение не снято;
+//ошибка подтверждения одного сообщения не должна прерывать обработку остальных (кроме отмены пользователем)
 confirmMessageOnReceive (INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] provider, BOOLEAN disableConfirmation) {
-    IF NOT disableConfirmation THEN TRY {
-        confirmMessage(i, login, password, url, provider, 'on receive', TRUE, disableConfirmation, NULL);
+    IF NOT disableConfirmation AND NOT useV2(provider) THEN TRY {
+        sendConfirmMessage(i, login, password, url, provider, 'on receive', TRUE);
+        IF NOT requestError() THEN markEDIFile(id(i), NULL, TRUE);
     } CATCH {
         logToFile('edi', CONCAT '\n', confirmLog(provider, login, 'on receive', i) + ' error:', (OVERRIDE messageCaughtException(), ''));
         IF isSubstring(messageCaughtException(), 'interrupted') THEN throwException(messageCaughtException());
