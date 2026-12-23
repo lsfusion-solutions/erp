@@ -1972,6 +1972,16 @@ public class ArtixHandler extends DefaultCashRegisterHandler<ArtixSalesBatch, Ca
                                         }
                                     }
                                     if(isCanceled) {
+                                        JSONArray stornoPositionsArray = documentObject.optJSONArray("stornoPositions");
+                                        if (stornoPositionsArray != null) {
+                                            for (int i = 0; i < stornoPositionsArray.length(); i++) {
+                                                JSONObject stornoPos = stornoPositionsArray.getJSONObject(i);
+                                                String bcodeMain = stornoPos.optString("bcode_main", null);
+                                                if (bcodeMain != null && bcodeMain.length() > 15) {
+                                                    stornoPos.put("bcode_main", bcodeMain.substring(0, 15));
+                                                }
+                                            }
+                                        }
                                         documentObject.put("nppGroupMachinery", nppGroupMachinery);
                                         canceledReceipts.put(documentObject);
                                     }
