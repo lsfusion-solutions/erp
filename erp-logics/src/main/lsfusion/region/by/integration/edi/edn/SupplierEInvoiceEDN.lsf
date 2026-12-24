@@ -24,3 +24,36 @@ signAndSendBlrapnSupplier(EInvoice e) + {
             signAndSendBlrapnSupplierEInvoice(e, loginProfileEDN(supplier(e)), passwordProfileEDN(supplier(e)), urlProfileEDN(supplier(e)), (OVERRIDE overInvoiceOutputDirEDN(e), outputDirEDN()), 'EDN', TRUE);
         }
 }
+
+signAndSendSupplier(ECreditNote c) + {
+    IF EDIProviderInvoiceSupplier(c) == EDIProvider.edn THEN {
+        IF exportedSupplier(c) THEN
+            MESSAGE 'Акт приемки (поставщик) уже отправлен';
+        ELSE {
+            hideMessageHeaderBlradf() <- extractProfileEDN(supplier(c));
+            signAndSendSupplierECreditNote(c, loginProfileEDN(supplier(c)), passwordProfileEDN(supplier(c)), urlProfileEDN(supplier(c)), outputDirEDN(), 'EDN');
+        }
+    }
+}
+
+signAndSendBlrapnSupplier(ECreditNote c) + {
+    IF EDIProviderInvoiceSupplier(c) == EDIProvider.edn THEN {
+        IF exportedBlrapnSupplier(c) THEN
+            MESSAGE 'Извещение о прочтении (поставщик) уже отправлено';
+        ELSE {
+            hideMessageHeaderBlrapn() <- extractProfileEDN(supplier(c));
+            signAndSendBlrapnSupplierECreditNote(c, loginProfileEDN(supplier(c)), passwordProfileEDN(supplier(c)), urlProfileEDN(supplier(c)), outputDirEDN(), 'EDN', TRUE);
+        }
+    }
+}
+
+signAndSendNoticeSupplier(ECreditNote c, STRING[1000] d) + {
+    IF EDIProviderInvoiceSupplier(c) == EDIProvider.edn THEN {
+        IF exportedNoticeSupplier(c) THEN
+            MESSAGE 'Уведомление об изменении (поставщик) уже отправлено';
+        ELSE {
+            hideMessageHeaderBlrapn() <- extractProfileEDN(supplier(c));
+            signAndSendNoticeSupplierECreditNote(c, d, loginProfileEDN(supplier(c)), passwordProfileEDN(supplier(c)), urlProfileEDN(supplier(c)), outputDirEDN(), 'EDN');
+        }
+    }
+}

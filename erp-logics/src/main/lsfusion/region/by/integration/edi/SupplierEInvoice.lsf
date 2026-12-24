@@ -519,6 +519,14 @@ FORM exportBlrdlnNew FORMEXTID 'BLRDLN'
 
 importedSupplier 'Импортирован (поставщик)' = DATA BOOLEAN (ECreditNote);
 exportedSupplier 'Экспортирован (поставщик)' = DATA BOOLEAN (ECreditNote);
+numberSupplier 'Номер документа поставщика (BLRADF)' = DATA STRING[35] (ECreditNote);
+dateSupplier 'Дата документа поставщика' = DATA DATETIME (ECreditNote);
+exportedBlrapnSupplier 'Экспортировано извещение о прочтении (поставщик)' = DATA BOOLEAN (ECreditNote);
+exportedNoticeSupplier 'Экспортировано уведомление об изменении (поставщик)' = DATA BOOLEAN (ECreditNote);
+numberNoticeSupplier 'Номер уведомления об изменении (поставщик)' = DATA STRING[35] (ECreditNote);
+dateNoticeSupplier 'Дата уведомления об изменении (поставщик)' = DATA DATETIME (ECreditNote);
+
+EDIProviderInvoiceSupplier 'EDI-провайдер (поставщик)' (ECreditNote c) = OVERRIDE dataEDIProviderInvoice(eInvoice(c)), EDIProviderInvoice(customer(c), supplier(c));
 
 customerADF 'blradf от покупателя' = DATA XMLFILE (ECreditNote);
 //Подпись покупателя
@@ -531,11 +539,17 @@ signatureValue = DATA TEXT(ECreditNote);
 
 signAndSendSupplier 'Подписать и отправить (поставщик)'  ABSTRACT LIST (ECreditNote);
 signAndSendSupplierCreditNoteEDI 'Подписать и отправить (поставщик)'()  {
-    IF askPasswordEDSService() THEN {
+    IF askPasswordEDSService() AND NOT passwordEDSService() THEN {
         DIALOG passwordEDSService DO {} ELSE { BREAK; };
     }
     FOR in(ECreditNote c) DO {
-        IF EDIProvider(supplier(c)) THEN
+        IF NOT importedSupplier(c) THEN
+            MESSAGE 'Не получен акт приемки от покупателя: ' + actDifNumber(c);
+        ELSE IF isCancel(c) THEN
+            MESSAGE 'Запрещено отправлять отмененный акт приемки: ' + actDifNumber(c);
+        ELSE IF exportedSupplier(c) OR exportedNoticeSupplier(c) THEN
+            MESSAGE 'По акту приемки уже отправлен ответ или уведомление об изменении: ' + actDifNumber(c);
+        ELSE IF EDIProviderInvoiceSupplier(c) THEN
             signAndSendSupplier(c);
         ELSE
             MESSAGE 'Не выбран EDI провайдер для акта приемки : ' + actDifNumber(c);
@@ -546,10 +560,64 @@ signAndSendSupplierCreditNoteEDI 'Подписать и отправить (по
 
 }
 
+signAndSendBlrapnSupplier 'Подписать и отправить извещение о прочтении (поставщик)' ABSTRACT LIST (ECreditNote);
+signAndSendBlrapnSupplierCreditNoteEDI 'Подписать и отправить извещение о прочтении (поставщик)' () {
+    IF askPasswordEDSService() AND NOT passwordEDSService() THEN {
+        DIALOG passwordEDSService DO {} ELSE { BREAK; };
+    }
+    FOR in(ECreditNote c) DO {
+        IF EDIProviderInvoiceSupplier(c) THEN {
+            IF importedSupplier(c) THEN {
+                signAndSendBlrapnSupplier(c);
+            } ELSE
+                MESSAGE 'Не получен акт приемки от покупателя: ' + actDifNumber(c);
+        } ELSE
+            MESSAGE 'Не выбран EDI провайдер для акта приемки : ' + actDifNumber(c);
+        in(c) <- NULL;
+    } ELSE
+        MESSAGE 'Не выбрано ни одного акта приемки';
+}
+
+signAndSendNoticeSupplier 'Подписать и отправить уведомление об изменении (поставщик)' ABSTRACT LIST (ECreditNote, STRING[1000]);
+signAndSendNoticeSupplierCreditNoteEDI 'Подписать и отправить уведомление об изменении (поставщик)' () {
+    IF askPasswordEDSService() AND NOT passwordEDSService() THEN {
+        DIALOG passwordEDSService DO {} ELSE { BREAK; };
+    }
+    FOR in(ECreditNote c) DO {
+        IF NOT importedSupplier(c) THEN
+            MESSAGE 'Не получен акт приемки от покупателя: ' + actDifNumber(c);
+        ELSE IF isCancel(c) THEN
+            MESSAGE 'Запрещено отправлять уведомление по отмененному акту приемки: ' + actDifNumber(c);
+        ELSE IF exportedSupplier(c) OR exportedNoticeSupplier(c) THEN
+            MESSAGE 'По акту приемки уже отправлен ответ или уведомление об изменении: ' + actDifNumber(c);
+        ELSE IF EDIProviderInvoiceSupplier(c) THEN {
+            noticeMessage() <- NULL;
+            DIALOG signAndSendNotice OBJECTS d = noticeMessage() INPUT DO {
+                IF d != '' THEN {
+                    signAndSendNoticeSupplier(c, STRING[1000](replace(replace(d, '\n', ' '), '\r', ' ')));
+                } ELSE
+                    MESSAGE 'Не задан текст сообщения. Уведомление не отправлено!';
+            }
+        } ELSE
+            MESSAGE 'Не выбран EDI провайдер для акта приемки : ' + actDifNumber(c);
+        in(c) <- NULL;
+    } ELSE
+        MESSAGE 'Не выбрано ни одного акта приемки';
+}
+
+skipClear(EDIFile f) += WHEN f IS EDIFile AND (GROUP SUM 1 IF archiveFile(ECreditNote c) == f AND importedSupplier(c) AND NOT exportedSupplier(c) AND NOT isCancel(c) AND NOT exportedNoticeSupplier(c)) > 0 THEN TRUE;
+
 EXTEND FORM eCreditNotes
-    PROPERTIES(c) BEFORE isCancel(c) READONLYIF isReadonly() importedSupplier, exportedSupplier
+    PROPERTIES(c) BEFORE isCancel(c) READONLYIF isReadonly() importedSupplier, exportedBlrapnSupplier, exportedSupplier, exportedNoticeSupplier
     EXTEND FILTERGROUP notExported
         FILTER 'Не экспортированы (поставщик)' NOT exportedSupplier(c) 'F8'
         FILTER 'Не импортированы (поставщик)' NOT importedSupplier(c) 'F11'
-    PROPERTIES() DRAW c TOOLBAR signAndSendSupplierCreditNoteEDI
+    PROPERTIES() DRAW c TOOLBAR signAndSendSupplierCreditNoteEDI, signAndSendBlrapnSupplierCreditNoteEDI, signAndSendNoticeSupplierCreditNoteEDI
 ;
+
+//сброс локальных флагов формата до веток провайдеров, чтобы не сохранялись между отправками в сессии формы
+signAndSendSupplier(EInvoice e) + { newNS() <- NULL; hideMessageHeaderBlrwbl() <- NULL; hideMessageHeaderBlrdln() <- NULL; }
+signAndSendBlrapnSupplier(EInvoice e) + { newNS() <- NULL; hideMessageHeaderBlrapn() <- NULL; }
+signAndSendSupplier(ECreditNote c) + { newNS() <- NULL; hideMessageHeaderBlradf() <- NULL; }
+signAndSendBlrapnSupplier(ECreditNote c) + { newNS() <- NULL; hideMessageHeaderBlrapn() <- NULL; }
+signAndSendNoticeSupplier(ECreditNote c, STRING[1000] d) + { newNS() <- NULL; hideMessageHeaderBlrapn() <- NULL; }

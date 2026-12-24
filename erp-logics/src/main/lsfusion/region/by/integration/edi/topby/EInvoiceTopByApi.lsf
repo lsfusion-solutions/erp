@@ -92,12 +92,18 @@ overReceiveSystemMessage(INTEGER i, STRING[100] login, STRING[100] password, TEX
 }
 
 good(EInvoiceMessage m) += WHEN (code(m) == '2550' OR code(m) == '2560' OR code(m) == '2551' OR code(m) == '2571' OR code(m) == '2650') THEN TRUE ;
+good(ECreditNoteMessage m) += WHEN (code(m) == '2550' OR code(m) == '2551' OR code(m) == '2552' OR code(m) == '2560' OR code(m) == '2562' OR code(m) == '2650' OR code(m) == '2651') THEN TRUE;
 
 disableConfirmation = DATA LOCAL BOOLEAN (ECreditNoteMessage);
+isSupplierBlrapnMessage = ABSTRACT CASE BOOLEAN (ECreditNote, STRING[70], STRING[10]);
 overReceiveBlrapn ABSTRACT LIST (ECreditNoteMessage, STRING[100], STRING[100], TEXT, STRING[100], STRING[100]);
 overReceiveBlrapn(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) + {
-    IF (lower(blrapnReferenceDocumentType()) == 'blrapn' AND actDifDate(eCreditNoteActDifNumber(blrapnDeliveryNoteId())) == DATE(blrapnDeliveryNoteDate())) OR lower(blrapnReferenceDocumentType()) == 'blradf' THEN {
+    IF (lower(blrapnReferenceDocumentType()) == 'blrapn' AND eCreditNoteActDifNumber(blrapnDeliveryNoteId()) AND (NOT blrapnDeliveryNoteDate() OR actDifDate(eCreditNoteActDifNumber(blrapnDeliveryNoteId())) == DATE(blrapnDeliveryNoteDate()))) OR lower(blrapnReferenceDocumentType()) == 'blradf' THEN {
         IF NOT eCreditNoteActDifNumber(blrapnDeliveryNoteId()) THEN {
+            IF confirmNotFoundInvoices() THEN {
+                confirmMessage(i, login, password, url, provider, 'not found document', NULL, disableConfirmation);
+                messagesConfirmed() <- messagesConfirmed() + 1;
+            }
             logToFile('edi', provider + ' (' + login + ') Import ECreditNoteMessage ' + id(i) + ' failed: ECreditNote ' + (OVERRIDE blrapnDeliveryNoteId(), 'NULL') + ' not found');
             creditNoteMessagesFailed() <- creditNoteMessagesFailed() + 1;
             RETURN;
@@ -114,10 +120,33 @@ overReceiveBlrapn(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, 
                 dateTime(m) <- blrapnDateTime();
                 code(m) <- blrapnCode();
                 description(m) <- OVERRIDE blrapnDescription(), description(blrapnCode());
-                eCreditNote(m) <- eCreditNoteActDifNumber(blrapnDeliveryNoteId());
+                referenceDocumentId(m) <- blrapnReferenceDocumentId();
                 type(m) <- CASE
                     WHEN lower(blrapnReferenceDocumentType()) == 'blrapn' THEN ECreditNoteMessageType.blrapn_blrapn
                     WHEN lower(blrapnReferenceDocumentType()) == 'blradf' THEN ECreditNoteMessageType.blrapn_blradf;
+                IF blrapnCode() == '2750' THEN {
+                    isCustomer(m) <- TRUE;
+                } ELSE IF blrapnCode() == '2651' THEN {
+                    isSupplier(m) <- TRUE;
+                } ELSE IF blrapnMsgReceiver() AND glnSupplier(eCreditNote()) != glnCustomer(eCreditNote()) THEN {
+                    IF blrapnMsgReceiver() == glnSupplier(eCreditNote()) THEN {
+                        isSupplier(m) <- TRUE;
+                    } ELSE IF blrapnMsgReceiver() == glnCustomer(eCreditNote()) THEN {
+                        isCustomer(m) <- TRUE;
+                    }
+                } ELSE IF isCompany(supplier(eCreditNote())) AND NOT isCompany(customer(eCreditNote())) THEN {
+                    isSupplier(m) <- TRUE;
+                } ELSE IF isCompany(customer(eCreditNote())) AND NOT isCompany(supplier(eCreditNote())) THEN {
+                    isCustomer(m) <- TRUE;
+                } ELSE IF isSupplierBlrapnMessage(eCreditNote(), blrapnReferenceDocumentId(), blrapnCode()) THEN {
+                    isSupplier(m) <- TRUE;
+                } ELSE IF blrapnReferenceDocumentId() AND (blrapnReferenceDocumentId() == documentId(eCreditNote()) OR blrapnReferenceDocumentId() == documentIdCancel(eCreditNote())) THEN {
+                    isCustomer(m) <- TRUE;
+                } ELSE IF blrapnMsgReceiver() == glnSupplier(eCreditNote()) THEN {
+                    isSupplier(m) <- TRUE;
+                } ELSE IF blrapnMsgReceiver() == glnCustomer(eCreditNote()) THEN {
+                    isCustomer(m) <- TRUE;
+                }
                 
                 autoBlrapnSent() <- NULL;
                 overReceiveBlrapn(m, login, password, url, archiveDir, provider);

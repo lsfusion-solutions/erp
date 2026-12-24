@@ -77,22 +77,7 @@ signAndSendCustomerEDI 'Подписать и отправить (покупат
         MESSAGE 'Не выбрано ни одной накладной';
 }
 
-noticeMessage = DATA LOCAL TEXT ();
 fillNoticeMessage ABSTRACT LIST (EInvoice);
-
-FORM signAndSendNotice 'Уведомление об изменении'
-    OBJECTS d = TEXT PANEL
-    PROPERTIES description = VALUE(d)
-;
-DESIGN signAndSendNotice {
-    OBJECTS {
-        MOVE PROPERTY(description) {
-            caption = 'Текст';
-            valueSize = (400, 128);
-            captionVertical = TRUE;
-        }
-    }
-}
 
 signAndSendNoticeCustomer 'Подписать и отправить уведомление об изменении (покупатель)' ABSTRACT LIST (EInvoice, STRING[1000]);
 afterSuccessfullySignAndSendNoticeCustomer ABSTRACT LIST (EInvoice);
@@ -809,12 +794,12 @@ signAndSendCustomerCreditNote 'Подписать и отправить (пок�
 
 signAndSendBlrapnCustomer 'Подписать и отправить извещение о прочтении (покупатель)'  ABSTRACT LIST (ECreditNote);
 signAndSendBlrapnCustomerCreditNote 'Подписать и отправить извещение о прочтении (покупатель)'() {
-    IF askPasswordEDSService() THEN {
+    IF askPasswordEDSService() AND NOT passwordEDSService() THEN {
         DIALOG passwordEDSService DO {} ELSE { BREAK; };
     }
     FOR in(ECreditNote i) DO {
         IF EDIProviderInvoice(i) THEN {
-            IF importedCustomer(i) THEN {
+            IF importedCustomer(i) OR (importedNoticeCustomer(i) AND NOT exportedNoticeCustomer(i)) THEN {
                 signAndSendBlrapnCustomer(i);
             } ELSE
                 MESSAGE 'Не получен ответ от поставщика по акта приемки: ' + actDifNumber(i);
@@ -834,10 +819,6 @@ EXTEND FORM eCreditNotes
         FILTER 'Не экспортированы (покупатель)' NOT exportedCustomer(c) 'F10'
     PROPERTIES() DRAW c TOOLBAR signAndSendCustomerCreditNote, signAndSendBlrapnCustomerCreditNote
 ;
-
-exportBlradfDateTime = DATA LOCAL NESTED DATETIME();
-
-hideMessageHeaderBlradf = DATA LOCAL BOOLEAN ();
 
 FORM exportBlradf FORMEXTID 'BLRADF'
     PROPERTIES ATTR ='2.0' IF hideMessageHeaderBlradf() EXTID 'version'
@@ -964,73 +945,9 @@ FORM exportBlradf FORMEXTID 'BLRADF'
         totalInvoiceSumNotAccepted(ecnt) EXTID 'TotalAmountNotAccepted'
 ;
 
-GROUP actDif EXTID 'Actdif';
-blradfMsgDateTime = DATA LOCAL NESTED DATETIME();
-blradfID = DATA LOCAL NESTED STRING[35]();
-blradfFunctionCode = DATA LOCAL NESTED STRING[3]();
-blradfActDifNumber = DATA LOCAL NESTED STRING[35]();
-GROUP blradfReferenceDocument EXTID 'ReferenceDocument' : actDif;
-blradfDeliveryNoteType = DATA LOCAL NESTED NUMERIC[3,0]();
-blradfDeliveryNoteNumber = DATA LOCAL NESTED STRING[70]();
-blradfDeliveryNoteDate = DATA LOCAL NESTED DATE();
-GROUP blradfShipper EXTID 'Shipper' : actDif;
-blradfSupplierGLN = DATA LOCAL NESTED STRING[13]();
-GROUP blradfReceiver EXTID 'Receiver' : actDif;
-blradfCustomerGLN = DATA LOCAL NESTED STRING[13]();
-GROUP blradfShipTo EXTID 'ShipTo' : actDif;
-blradfCustomerStockGLN = DATA LOCAL NESTED STRING[13]();
-GROUP actDifLineItemActDif EXTID 'ActDifLineItem' : actDif;
-blradfLineItemNumber = DATA LOCAL NESTED INTEGER(INTEGER);
-blradfLineItemID = DATA LOCAL NESTED STRING[14](INTEGER);
-blradfLineItemBuyerID = DATA LOCAL NESTED STRING[35](INTEGER);
-blradfLineItemSupplierID = DATA LOCAL NESTED STRING[35](INTEGER);
-blradfLineItemName = DATA LOCAL NESTED STRING[500](INTEGER);
-blradfQuantityOrdered = DATA LOCAL NESTED NUMERIC[16,5](INTEGER);
-blradfQuantityReceived = DATA LOCAL NESTED NUMERIC[16,5](INTEGER);
-blradfValueVAT = DATA LOCAL NESTED STRING[7](INTEGER);
-blradfLineItemPrice = DATA LOCAL NESTED NUMERIC[16,4](INTEGER);
-blradfAmountOrdered = DATA LOCAL NESTED NUMERIC[18,4](INTEGER);
-blradfAmountReceived = DATA LOCAL NESTED NUMERIC[18,4](INTEGER);
-blradfAdditionalInformation = DATA LOCAL NESTED STRING[512](INTEGER);
-
-FORM blradf
-    PROPERTIES IN messageHeader
-    blradfMsgDateTime() EXTID 'MsgDateTime',
-        blradfMsgSenderID() EXTID 'MsgSenderID',
-        blradfMsgReceiverID() EXTID 'MsgReceiverID'
-    PROPERTIES IN securityBuyer
-    blradfSecurityID() EXTID 'SecurityID',
-        blradfCertificateID() EXTID 'CertificateID',
-        blradfSecurityPartyID() EXTID 'SecurityPartyID',
-        blradfCreationSignatureDate() EXTID 'CreationSignatureDate',
-        blradfCreationSignatureTime() EXTID 'CreationSignatureTime',
-        blradfSignatureValue() EXTID 'SignatureValue'
-    PROPERTIES IN actDif
-    blradfID() EXTID 'ID',
-        blradfCreationDateTime() EXTID 'CreationDateTime',
-        blradfFunctionCode() EXTID 'FunctionCode',
-        blradfActDifNumber() EXTID 'ActDifNumber',
-        blradfDate() EXTID 'ActDifDate'
-    PROPERTIES IN blradfReferenceDocument
-    blradfDeliveryNoteNumber() EXTID 'ID'
-    PROPERTIES IN blradfShipper
-    blradfSupplierGLN() EXTID 'GLN'
-    PROPERTIES IN blradfReceiver
-    blradfCustomerGLN() EXTID 'GLN'
-    PROPERTIES IN blradfShipTo
-    blradfCustomerStockGLN() EXTID 'GLN'
-
-    OBJECTS i = INTEGER EXTID 'LineItem' IN actDifLineItemActDif
-    PROPERTIES(i) blradfLineItemNumber EXTID 'LineItemNumber',
-        blradfLineItemID EXTID 'LineItemID',
-        blradfLineItemBuyerID EXTID 'LineItemBuyerID',
-        blradfLineItemSupplierID EXTID 'LineItemSupplierID',
-        blradfLineItemName EXTID 'LineItemName',
-        blradfQuantityOrdered EXTID 'QuantityOrdered',
-        blradfQuantityReceived EXTID 'QuantityReceived',
-        blradfValueVAT EXTID 'TaxRate',
-        blradfLineItemPrice EXTID 'LineItemPrice',
-        blradfAmountOrdered EXTID 'AmountOrdered',
-        blradfAmountReceived EXTID 'AmountReceived',
-        blradfAdditionalInformation EXTID 'AdditionalInformation'
-;
+//сброс локальных флагов формата до веток провайдеров, чтобы не сохранялись между отправками в сессии формы
+signAndSendBlrapnCustomer(EInvoice e) + { newNS() <- NULL; hideMessageHeaderBlrapn() <- NULL; }
+signAndSendCustomer(EInvoice e) + { newNS() <- NULL; hideMessageHeaderBlrwbr() <- NULL; hideMessageHeaderBlrdnr() <- NULL; }
+signAndSendNoticeCustomer(EInvoice e, STRING[1000] d) + { newNS() <- NULL; hideMessageHeaderBlrapn() <- NULL; }
+signAndSendCustomer(ECreditNote c) + { newNS() <- NULL; hideMessageHeaderBlradf() <- NULL; }
+signAndSendBlrapnCustomer(ECreditNote c) + { newNS() <- NULL; hideMessageHeaderBlrapn() <- NULL; }

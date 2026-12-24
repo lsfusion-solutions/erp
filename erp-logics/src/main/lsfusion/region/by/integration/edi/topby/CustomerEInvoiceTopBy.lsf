@@ -65,13 +65,25 @@ signAndSendCustomer(ECreditNote c) + {
     }
 }
 
+sendConfirmResponseCustomerECreditNoteV2 ABSTRACT LIST (ECreditNote, LegalEntity, STRING[100], BOOLEAN);
+sendConfirmNoticeCustomerECreditNoteV2 ABSTRACT LIST (ECreditNote, LegalEntity, STRING[100], BOOLEAN);
+
 signAndSendBlrapnCustomer(ECreditNote c) + {
     IF EDIProviderInvoice(c) == EDIProvider.topBy THEN {
         newNS() <- TRUE;
-        IF exportedBlrapnCustomer(c) THEN
+        IF exportedBlrapnCustomer(c) AND NOT (importedNoticeCustomer(c) AND NOT exportedNoticeCustomer(c)) THEN
             MESSAGE 'Извещение о прочтении (покупатель) уже отправлено';
-        ELSE
-            signAndSendBlrapnCustomerECreditNote(c, loginProfileTopBy(customer(c)), passwordProfileTopBy(customer(c)), urlProfileTopBy(customer(c)), outputDirTopBy(), 'TopBy');
+        ELSE {
+            IF useV2TopBy() THEN {
+                IF importedNoticeCustomer(c) AND NOT exportedNoticeCustomer(c) THEN {
+                    sendConfirmNoticeCustomerECreditNoteV2(c, customer(c), 'TopBy', TRUE);
+                } ELSE {
+                    sendConfirmResponseCustomerECreditNoteV2(c, customer(c), 'TopBy', TRUE);
+                }
+            } ELSE {
+                signAndSendBlrapnCustomerECreditNote(c, loginProfileTopBy(customer(c)), passwordProfileTopBy(customer(c)), urlProfileTopBy(customer(c)), outputDirTopBy(), 'TopBy');
+            }
+        }
     }
 }
 
@@ -401,5 +413,249 @@ signAndSendConfirmCancelCustomerV2 (EInvoice ei, LegalEntity le, STRING[100] pro
 sendAutoBlrapnCustomerV2 (EInvoice ei, STRING[100] provider) + {
     IF EDIProvider(provider) == EDIProvider.topBy THEN {
         sendConfirmCustomerV2(ei, customer(ei), provider, isCancel(ei), NULL);
+    }
+}
+
+//акты V2 (EACTDIF)
+
+sendConfirmResponseCustomerECreditNoteV2 (ECreditNote ec, LegalEntity le, STRING[100] provider, BOOLEAN interactive) + {
+    LOCAL result = FILE ();
+    sendBlrapnFault() <- TRUE;
+    IF NOT documentIdV2(ec) THEN {
+        logToFile('edi', provider + ' SendConfirmResponseECreditNote V2 ' + actDifNumber(ec) + ': не заполнен documentIdV2');
+        IF interactive THEN MESSAGE provider + ' Уведомление о подтверждении по акту ' + actDifNumber(ec) + ' не выгружено: акт не отправлялся через API V2' NOWAIT;
+        RETURN;
+    }
+    TRY {
+        IF NOT profile(le) THEN {
+            logToFile('edi', provider + ' SendConfirmResponseECreditNote V2: не задан профиль организации покупателя');
+            IF interactive THEN MESSAGE provider + ' Уведомление о подтверждении не выгружено: не задан профиль организации покупателя' NOWAIT;
+            RETURN;
+        }
+        IF NOT EDSServiceCustomerV2(ec, interactive) THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmResponseECreditNote V2: не заданы параметры EDSService');
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении не выгружено: не заданы параметры EDSService' NOWAIT;
+            RETURN;
+        }
+        IF interactive THEN authV2(le); ELSE ensureAuthV2(le);
+        IF NOT token() THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmResponseECreditNote V2: ошибка при аутентификации');
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении не выгружено: ошибка при аутентификации' NOWAIT;
+            RETURN;
+        }
+
+        IF NOT responseDocumentIdV2(ec) THEN {
+            IF interactive THEN {
+                NEWSESSION NESTED LOCAL {
+                    loadEactdifDetailsV2(ec, le, provider);
+                    APPLY NESTED LOCAL;
+                }
+            } ELSE {
+                loadEactdifDetailsV2(ec, le, provider);
+            }
+        }
+        IF NOT responseDocumentIdV2(ec) THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmResponseECreditNote V2 ' + actDifNumber(ec) + ': не заполнен responseDocumentIdV2');
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении по акту ' + actDifNumber(ec) + ' не выгружено: не найден идентификатор ответа поставщика' NOWAIT;
+            RETURN;
+        }
+
+        exportDateTime() <- currentDateTimeMillis();
+        toMilliseconds(exportDateTime());
+
+        EXPORT JSON FROM documentId = LONG(responseDocumentIdV2(ec));
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): POST draft/blrapn/EACTDIF/create2650OnEactdif?base64=true request:\n' + exportFile());
+        EXTERNAL HTTP POST url(profile(le)) + 'draft/blrapn/EACTDIF/create2650OnEactdif?base64=true' HEADERS headersV2 PARAMS exportFile() TO result;
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): response:\n' + result());
+
+        checkResponseV2(result(), 'SendConfirmResponseECreditNote V2 ' + actDifNumber(ec), le, provider);
+        IF NOT requestSucceededV2() THEN RETURN;
+
+        errorDescription() <- NULL;
+        xmlBase64() <- NULL;
+        IMPORT importSignDoc JSON FROM result();
+        IF errorDescription() != '' THEN {
+            IF interactive THEN MESSAGE errorDescription();
+            RETURN;
+        }
+
+        getSignedDocumentCustomerV2(provider, ec, xmlBase64(), interactive);
+        IF signError() THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmResponseECreditNote V2 error: ' + signError());
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Документ не подписан: ' + signError() NOWAIT;
+            RETURN;
+        }
+        IF NOT base64Signature() THEN RETURN;
+
+        EXPORT JSON FROM id(), signatureBase64 = base64Signature();
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): POST draft/blrapn/EACTDIF/saveSigned2650OnEactdif request:\n' + exportFile());
+        EXTERNAL HTTP POST url(profile(le)) + 'draft/blrapn/EACTDIF/saveSigned2650OnEactdif' HEADERS headersV2 PARAMS exportFile() TO result;
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): response:\n' + result());
+
+        checkResponseV2(result(), 'SendConfirmResponseECreditNote V2 ' + actDifNumber(ec) + ' (saveSigned2650)', le, provider);
+        IF NOT requestSucceededV2() THEN RETURN;
+
+        sendBlrapnFault() <- NULL;
+        IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении ' + actDifNumber(ec) + ' выгружено' NOWAIT;
+        IF interactive THEN {
+            NEWSESSION NESTED LOCAL {
+                exportedBlrapnCustomer(ec) <- TRUE;
+                NEW em = ECreditNoteMessage {
+                    number(em) <- STRING[35](resultMilliseconds());
+                    eCreditNote(em) <- ec;
+                    dateTime(em) <- toDateTimeFormat(toChar(exportDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
+                    code(em) <- '2650';
+                    kind(em) <- EInvoiceMessageKind.out;
+                    type(em) <- ECreditNoteMessageType.blrapn_blradf;
+                    isCustomer(em) <- TRUE;
+                }
+                APPLY NESTED LOCAL;
+                IF canceled() THEN {
+                    logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmResponseECreditNote V2: apply canceled ' + applyMessage());
+                }
+            }
+        } ELSE {
+            exportedBlrapnCustomer(ec) <- TRUE;
+            NEW em = ECreditNoteMessage {
+                number(em) <- STRING[35](resultMilliseconds());
+                eCreditNote(em) <- ec;
+                dateTime(em) <- toDateTimeFormat(toChar(exportDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
+                code(em) <- '2650';
+                kind(em) <- EInvoiceMessageKind.out;
+                type(em) <- ECreditNoteMessageType.blrapn_blradf;
+                isCustomer(em) <- TRUE;
+            }
+        }
+    } CATCH {
+        logToFile('edi', CONCAT '\n', provider + ' (' + loginProfile(le) + ') error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException(), lsfStackTraceCaughtException());
+        importRequestResult(result(), statusHttp());
+        IF interactive THEN MESSAGE 'Уведомление о подтверждении не выгружено:\n' + (OVERRIDE requestError(), messageCaughtException()) NOWAIT;
+    }
+}
+
+sendConfirmNoticeCustomerECreditNoteV2 (ECreditNote ec, LegalEntity le, STRING[100] provider, BOOLEAN interactive) + {
+    LOCAL result = FILE ();
+    sendBlrapnFault() <- TRUE;
+    IF NOT documentIdV2(ec) THEN {
+        logToFile('edi', provider + ' SendConfirmECreditNoteNotice V2 ' + actDifNumber(ec) + ': не заполнен documentIdV2');
+        IF interactive THEN MESSAGE provider + ' Уведомление о подтверждении по акту ' + actDifNumber(ec) + ' не выгружено: акт не отправлялся через API V2' NOWAIT;
+        RETURN;
+    }
+    TRY {
+        IF NOT profile(le) THEN {
+            logToFile('edi', provider + ' SendConfirmECreditNoteNotice V2: не задан профиль организации покупателя');
+            IF interactive THEN MESSAGE provider + ' Уведомление о подтверждении не выгружено: не задан профиль организации покупателя' NOWAIT;
+            RETURN;
+        }
+        IF NOT EDSServiceCustomerV2(ec, interactive) THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmECreditNoteNotice V2: не заданы параметры EDSService');
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении не выгружено: не заданы параметры EDSService' NOWAIT;
+            RETURN;
+        }
+        IF interactive THEN authV2(le); ELSE ensureAuthV2(le);
+        IF NOT token() THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmECreditNoteNotice V2: ошибка при аутентификации');
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении не выгружено: ошибка при аутентификации' NOWAIT;
+            RETURN;
+        }
+
+        IF NOT changeRequestIdV2(ec) THEN {
+            IF interactive THEN {
+                NEWSESSION NESTED LOCAL {
+                    loadEactdifDetailsV2(ec, le, provider);
+                    APPLY NESTED LOCAL;
+                }
+            } ELSE {
+                loadEactdifDetailsV2(ec, le, provider);
+            }
+        }
+        IF NOT changeRequestIdV2(ec) THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmECreditNoteNotice V2 ' + actDifNumber(ec) + ': не заполнен changeRequestIdV2');
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении по акту ' + actDifNumber(ec) + ' не выгружено: не найден идентификатор уведомления об изменении' NOWAIT;
+            RETURN;
+        }
+
+        exportDateTime() <- currentDateTimeMillis();
+        toMilliseconds(exportDateTime());
+
+        EXPORT JSON FROM documentId = LONG(changeRequestIdV2(ec));
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): POST draft/blrapn/EACTDIF/create2651OnBlrapn2750?base64=true request:\n' + exportFile());
+        EXTERNAL HTTP POST url(profile(le)) + 'draft/blrapn/EACTDIF/create2651OnBlrapn2750?base64=true' HEADERS headersV2 PARAMS exportFile() TO result;
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): response:\n' + result());
+
+        checkResponseV2(result(), 'SendConfirmECreditNoteNotice V2 ' + actDifNumber(ec), le, provider);
+        IF NOT requestSucceededV2() THEN RETURN;
+
+        errorDescription() <- NULL;
+        xmlBase64() <- NULL;
+        IMPORT importSignDoc JSON FROM result();
+        IF errorDescription() != '' THEN {
+            IF interactive THEN MESSAGE errorDescription();
+            RETURN;
+        }
+
+        getSignedDocumentCustomerV2(provider, ec, xmlBase64(), interactive);
+        IF signError() THEN {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmECreditNoteNotice V2 error: ' + signError());
+            IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Документ не подписан: ' + signError() NOWAIT;
+            RETURN;
+        }
+        IF NOT base64Signature() THEN RETURN;
+
+        EXPORT JSON FROM id(), signatureBase64 = base64Signature();
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): POST draft/blrapn/EACTDIF/saveSigned2651OnBlrapn2750 request:\n' + exportFile());
+        EXTERNAL HTTP POST url(profile(le)) + 'draft/blrapn/EACTDIF/saveSigned2651OnBlrapn2750' HEADERS headersV2 PARAMS exportFile() TO result;
+        logToFile('edi', provider + ' (' + loginProfile(le) + '): response:\n' + result());
+
+        checkResponseV2(result(), 'SendConfirmECreditNoteNotice V2 ' + actDifNumber(ec) + ' (saveSigned2651)', le, provider);
+        IF NOT requestSucceededV2() THEN RETURN;
+
+        sendBlrapnFault() <- NULL;
+        IF interactive THEN MESSAGE provider + ' (' + loginProfile(le) + ') Уведомление о подтверждении ' + actDifNumber(ec) + ' выгружено' NOWAIT;
+        IF interactive THEN {
+            NEWSESSION NESTED LOCAL {
+                exportedNoticeCustomer(ec) <- TRUE;
+                NEW em = ECreditNoteMessage {
+                    number(em) <- STRING[35](resultMilliseconds());
+                    eCreditNote(em) <- ec;
+                    dateTime(em) <- toDateTimeFormat(toChar(exportDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
+                    code(em) <- '2651';
+                    kind(em) <- EInvoiceMessageKind.out;
+                    type(em) <- ECreditNoteMessageType.blrapn_blrapn;
+                    isCustomer(em) <- TRUE;
+                }
+                APPLY NESTED LOCAL;
+                IF canceled() THEN {
+                    logToFile('edi', provider + ' (' + loginProfile(le) + ') SendConfirmECreditNoteNotice V2: apply canceled ' + applyMessage());
+                }
+            }
+        } ELSE {
+            exportedNoticeCustomer(ec) <- TRUE;
+            NEW em = ECreditNoteMessage {
+                number(em) <- STRING[35](resultMilliseconds());
+                eCreditNote(em) <- ec;
+                dateTime(em) <- toDateTimeFormat(toChar(exportDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
+                code(em) <- '2651';
+                kind(em) <- EInvoiceMessageKind.out;
+                type(em) <- ECreditNoteMessageType.blrapn_blrapn;
+                isCustomer(em) <- TRUE;
+            }
+        }
+    } CATCH {
+        logToFile('edi', CONCAT '\n', provider + ' (' + loginProfile(le) + ') error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException(), lsfStackTraceCaughtException());
+        importRequestResult(result(), statusHttp());
+        IF interactive THEN MESSAGE 'Уведомление о подтверждении не выгружено:\n' + (OVERRIDE requestError(), messageCaughtException()) NOWAIT;
+    }
+}
+
+sendAutoBlrapnCustomerV2 (ECreditNote ec, STRING[100] provider) + {
+    IF EDIProvider(provider) == EDIProvider.topBy THEN {
+        sendConfirmResponseCustomerECreditNoteV2(ec, customer(ec), provider, NULL);
+    }
+}
+
+sendAutoBlrapn2651CustomerV2 (ECreditNote ec, STRING[100] provider) + {
+    IF EDIProvider(provider) == EDIProvider.topBy THEN {
+        sendConfirmNoticeCustomerECreditNoteV2(ec, customer(ec), provider, NULL);
     }
 }

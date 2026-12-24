@@ -207,6 +207,34 @@ getSignedDocumentCustomer(STRING[100] provider, ECreditNote e, FILE contentSubXM
             }
             RETURN;
         }
+
+        IF edsApplication(EDSService()) == EDSApplication.cloudSign THEN {
+            IF loginProfileEDN(customer(e)) AND passwordProfileEDN(customer(e)) THEN {
+                TRY {
+                    sendGetRequestCloud('/document-rest-endpoint/api/sign/cloud/keys', customer(e));
+                    IMPORT JSON FROM sendRequestEDIResponse() TO id = id;
+                    fileToString(contentSubXML);
+                    encodeBase64(resultString());
+                    description() <- 'Cloud sign';
+                    keyId() <- id(0);
+                    attrCertSerial() <- '';
+                    content() <- encodedBase64();
+
+                    EXPORT cloudSignRequest JSON;
+                    sendPostRequestCloud('/document-rest-endpoint/api/sign/cloud', exportFile(), customer(e));
+                    IMPORT JSON FROM sendRequestEDIResponse() TO() container;
+                    IF container() THEN {
+                        signResult() <- container();
+                    }
+                    RETURN;
+                } CATCH {
+                    IMPORT cloudSignError JSON FROM sendRequestEDIResponse();
+                    signError() <- OVERRIDE error(), message();
+                }
+            } ELSE {
+                signError() <- 'Заполните имя пользователя/пароль/адрес REST API для организации';
+            }
+        }
     }
 }
 
@@ -250,6 +278,34 @@ getSignedDocumentSupplier(STRING[100] provider, ECreditNote e, FILE contentSubXM
                 signResult() <- encodedBase64();
             }
             RETURN;
+        }
+
+        IF edsApplication(EDSService()) == EDSApplication.cloudSign THEN {
+            IF loginProfileEDN(supplier(e)) AND passwordProfileEDN(supplier(e)) THEN {
+                TRY {
+                    sendGetRequestCloud('/document-rest-endpoint/api/sign/cloud/keys', supplier(e));
+                    IMPORT JSON FROM sendRequestEDIResponse() TO id = id;
+                    fileToString(contentSubXML);
+                    encodeBase64(resultString());
+                    description() <- 'Cloud sign';
+                    keyId() <- id(0);
+                    attrCertSerial() <- '';
+                    content() <- encodedBase64();
+
+                    EXPORT cloudSignRequest JSON;
+                    sendPostRequestCloud('/document-rest-endpoint/api/sign/cloud', exportFile(), supplier(e));
+                    IMPORT JSON FROM sendRequestEDIResponse() TO() container;
+                    IF container() THEN {
+                        signResult() <- container();
+                    }
+                    RETURN;
+                } CATCH {
+                    IMPORT cloudSignError JSON FROM sendRequestEDIResponse();
+                    signError() <- OVERRIDE error(), message();
+                }
+            } ELSE {
+                signError() <- 'Заполните имя пользователя/пароль/адрес REST API для организации';
+            }
         }
     }
 }

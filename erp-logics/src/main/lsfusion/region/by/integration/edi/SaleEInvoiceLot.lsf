@@ -8,17 +8,17 @@ skipCreateLot = ABSTRACT BOOLEAN (InvoiceDetail);
 
 //для одной марки одна строка + кол-во этих марок
 overCreate(EInvoiceDetail eid, ConsignmentDetail cd) + {
-    LOCAL parentDetail = EInvoiceLotDetail (STRING);
+    LOCAL parentDetail = EInvoiceLotDetail (EInvoiceDetail, STRING);
     FOR [GROUP SUM 1 IF quantity[Sale.InvoiceDetail, Lot](cd, Lot l) AND NOT skipCreateLot(cd) BY parent(l)](Lot parrent) NEW eld = EInvoiceLotDetail DO {
         eInvoiceDetail(eld) <- eid;
         id(eld) <- code(parrent);
-        parentDetail(id(parrent)) <- eld;
+        parentDetail(eid, id(parrent)) <- eld;
     }
     
     FOR INTEGER qty == quantity[Sale.InvoiceDetail, Lot](cd, Lot l) AND NOT aggregated(l) AND NOT skipCreateLot(cd) DO NEW eld = EInvoiceLotDetail {
         eInvoiceDetail(eld) <- eid;
         id(eld) <- code(l);
         quantity(eld) <- qty;
-        parent(eld) <- parentDetail(idParent(l));
+        parent(eld) <- parentDetail(eid, idParent(l));
     }
 }

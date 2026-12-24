@@ -23,6 +23,8 @@ interactiveEDSServiceSupplier(STRING[100] provider, EInvoice i) += WHEN provider
 
 getAcknowledgement(STRING Xml) = FORMULA 'substring($1, \'(<Acknowledgement>.*?</Acknowledgement>)\')';
 getActdif(STRING Xml) = FORMULA 'substring($1, \'(<Actdif>.*?</Actdif>)\')';
+getActdifMultiline(STRING Xml) = FORMULA 'substring($1, \'(?s)(<Actdif>.*?</Actdif>)\')';
+maxSecurityID(STRING Xml) = FORMULA INTEGER '(SELECT MAX(m[1]::int) FROM regexp_matches($1, \'<SecurityID>(\\d+)</SecurityID>\', \'g\') m)';
 getDeliveryNote(STRING Xml) = FORMULA 'substring($1, \'(<DeliveryNote>.*?</DeliveryNote>)\')';
 insertSignature(STRING e, STRING s) = FORMULA '(regexp_matches($1, \'(.*)(</.*)$\'))[1] || $2 || (regexp_matches($1, \'(.*)(</.*)$\'))[2]';
 
@@ -32,14 +34,20 @@ sign(FILE contentSubXML, EDSService e, INTEGER subjectSide) {
     
     fileToString(contentSubXML);
     LOCAL baseXml = STRING ();
-    baseXml() <- regexpReplace(resultString(), '\\r?\\\n\\s*', '', 'g');
+    LOCAL hasSpecialPart = BOOLEAN ();
+    hasSpecialPart() <- isSubstring(resultString(), '</SpecialPart>');
+    IF hasSpecialPart() THEN {
+        baseXml() <- resultString();
+    } ELSE {
+        baseXml() <- regexpReplace(resultString(), '\\r?\\\n\\s*', '', 'g');
+    }
 
     CASE 
         WHEN documentType() == 'BLRAPN' THEN {
             encodeBase64(getAcknowledgement(baseXml()));
         } 
         WHEN documentType() == 'BLRADF' THEN {
-            encodeBase64(getActdif(baseXml()));
+            encodeBase64(IF hasSpecialPart() THEN getActdifMultiline(baseXml()) ELSE getActdif(baseXml()));
         }
         ELSE {
             encodeBase64(getDeliveryNote(baseXml()));
@@ -55,9 +63,11 @@ sign(FILE contentSubXML, EDSService e, INTEGER subjectSide) {
     IMPORT sccpSignResult JSON FROM sendRequestEDIResponse();
     
     IF errorCode() == 0 THEN {
-        baseXml() <- insertSignature(baseXml(), 
-            '<SpecialPart><Signature>'
-                +'<SecurityID>1</SecurityID>'
+        LOCAL nextSecId = INTEGER ();
+        nextSecId() <- IF hasSpecialPart() THEN ((OVERRIDE maxSecurityID(baseXml()), 0) + 1) ELSE 1;
+        LOCAL sigXml = STRING ();
+        sigXml() <- '<Signature>'
+                +'<SecurityID>'+nextSecId()+'</SecurityID>'
                 +'<CertificateID>'+serial()+'</CertificateID>'
                 +'<CertificateSubject>'+getCN(subjectName())+'</CertificateSubject>'
                 + (OVERRIDE '<CertificateSubjectSide>'+subjectSide+'</CertificateSubjectSide>','')
@@ -65,7 +75,12 @@ sign(FILE contentSubXML, EDSService e, INTEGER subjectSide) {
                 +'<SecurityPartyName>'+getCN(issuerName())+'</SecurityPartyName>'
                 +('<SigningTime>'+toChar(signDateTimeISO8601(),'YYYYMMDDHH24MISS')+'</SigningTime>')
                 +'<SignatureValue>'+replace(resultB64(),'\\/','/')+'</SignatureValue>'
-            +'</Signature></SpecialPart>');
+            +'</Signature>';
+        IF hasSpecialPart() THEN {
+            baseXml() <- replace(baseXml(), '</SpecialPart>', sigXml() + '</SpecialPart>');
+        } ELSE {
+            baseXml() <- insertSignature(baseXml(), '<SpecialPart>' + sigXml() + '</SpecialPart>');
+        }
         IF NOT baseXml() THEN {
             signError() <- 'Не полная информация о подписи документа';
             logToFile('edi', 'SC-CryptoProxy error in sign result');
@@ -86,7 +101,7 @@ getSignedDocumentSupplier(STRING[100] provider, EInvoice e, FILE contentSubXML, 
     stopSign() <- NULL;
     LOCAL EDSService = EDSService ();
     LOCAL isAutoApn = BOOLEAN ();
-    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(supplier(e)) AND NOT interactive THEN {
+    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(supplier(e)) AND NOT interactive AND edsApplication(EDSServiceSupplier(provider, e, interactive)) == EDSApplication.sccp THEN {
         //если включено авто подтверждение то подписываем ключом организации
         EDSService() <- EDSServiceTopBy(supplier(e));
         isAutoApn() <- TRUE;
@@ -114,7 +129,7 @@ getSignedDocumentCustomer(STRING[100] provider, EInvoice e, FILE contentSubXML, 
     stopSign() <- NULL;
     LOCAL EDSService = EDSService ();
     LOCAL isAutoApn = BOOLEAN ();
-    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(customer(e)) AND NOT interactive THEN {
+    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(customer(e)) AND NOT interactive AND edsApplication(EDSServiceCustomer(provider, e, interactive)) == EDSApplication.sccp THEN {
         //если включено авто подтверждение то подписываем ключом организации
         EDSService() <- EDSServiceTopBy(customer(e));
         isAutoApn() <- TRUE;
@@ -157,7 +172,7 @@ interactiveEDSServiceSupplier(STRING[100] provider, ECreditNote i) += WHEN provi
 getSignedDocumentCustomer(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive) + {
     LOCAL EDSService = EDSService ();
     LOCAL isAutoApn = BOOLEAN ();
-    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(customer(e)) AND NOT interactive THEN {
+    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(customer(e)) AND NOT interactive AND edsApplication(EDSServiceCustomer(provider, e, interactive)) == EDSApplication.sccp THEN {
         EDSService() <- EDSServiceTopBy(customer(e));
         isAutoApn() <- TRUE;
     } ELSE {
@@ -181,7 +196,7 @@ getSignedDocumentCustomer(STRING[100] provider, ECreditNote e, FILE contentSubXM
 getSignedDocumentSupplier(STRING[100] provider, ECreditNote e, FILE contentSubXML, BOOLEAN interactive) + {
     LOCAL EDSService = EDSService ();
     LOCAL isAutoApn = BOOLEAN ();
-    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(supplier(e)) AND NOT interactive THEN {
+    IF NOT disableAutoBlrapn() AND EDSServiceTopBy(supplier(e)) AND NOT interactive AND edsApplication(EDSServiceSupplier(provider, e, interactive)) == EDSApplication.sccp THEN {
         EDSService() <- EDSServiceTopBy(supplier(e));
         isAutoApn() <- TRUE;
     } ELSE {
@@ -231,6 +246,68 @@ getSignedDocumentCustomerV2 (STRING[100] provider, EInvoice e, STRING s, BOOLEAN
                 signError() <- 'Alias или Пароль ключа не задан';
                 IF interactive THEN {
                     MESSAGE provider + ' Документ ' + deliveryNoteNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
+                }
+                logToFile('edi', provider + ' error: Alias or Password for key not found');
+            }
+            RETURN;
+        }
+    }
+}
+
+EDSServiceCustomerV2 (ECreditNote i, BOOLEAN interactive) = OVERRIDE (EDSServiceTopBy(currentUser()) IF interactive), (EDSServiceTopBy(profile(customer(i))) IF useProfileKey(profile(customer(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), EDSServiceTopBy(customerStock(i)), (EDSServiceTopBy(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+aliasEDSServiceCustomerV2 (ECreditNote i, BOOLEAN interactive) = OVERRIDE (aliasEDSService(currentUser()) IF interactive), (aliasEDSService(profile(customer(i))) IF useProfileKey(profile(customer(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), extraAliasEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), aliasEDSService(customerStock(i)), (extraAliasEDSService(customer(i)) IF useExtraAlias(customer(i)) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), (aliasEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+passwordEDSServiceCustomerV2 (ECreditNote i, BOOLEAN interactive) = OVERRIDE (passwordEDSService() IF interactive), (passwordEDSService(currentUser()) IF interactive), (passwordEDSService(profile(customer(i))) IF useProfileKey(profile(customer(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), extraPasswordEDSService(customerStock(i)) IF useExtraAlias(customerStock(i)), passwordEDSService(customerStock(i)), (extraPasswordEDSService(customer(i)) IF useExtraAlias(customer(i)) AND NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i)))), (passwordEDSService(customer(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(customer(i))));
+
+EDSServiceSupplierV2 (ECreditNote i, BOOLEAN interactive) = OVERRIDE (EDSServiceTopBy(currentUser()) IF interactive), (EDSServiceTopBy(profile(supplier(i))) IF useProfileKey(profile(supplier(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i)))), (EDSServiceTopBy(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+aliasEDSServiceSupplierV2 (ECreditNote i, BOOLEAN interactive) = OVERRIDE (aliasEDSService(currentUser()) IF interactive), (aliasEDSService(profile(supplier(i))) IF useProfileKey(profile(supplier(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i)))), (aliasEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+passwordEDSServiceSupplierV2 (ECreditNote i, BOOLEAN interactive) = OVERRIDE (passwordEDSService() IF interactive), (passwordEDSService(currentUser()) IF interactive), (passwordEDSService(profile(supplier(i))) IF useProfileKey(profile(supplier(i))) AND NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i)))), (passwordEDSService(supplier(i)) IF NOT (interactive AND notInteractiveEDSServiceTopBy(supplier(i))));
+
+getSignedDocumentCustomerV2 (STRING[100] provider, ECreditNote e, STRING s, BOOLEAN interactive) + {
+    IF provider == 'TopBy' THEN {
+        signError() <- NULL;
+        base64Signature() <- NULL;
+        LOCAL edsService = EDSService ();
+        edsService() <- EDSServiceCustomerV2(e, interactive);
+        IF edsApplication(edsService()) == EDSApplication.sccp THEN {
+            LOCAL alias = STRING[150] ();
+            LOCAL pass = STRING[100] ();
+            alias() <- aliasEDSServiceCustomerV2(e, interactive);
+            pass() <- passwordEDSServiceCustomerV2(e, interactive);
+            IF alias() AND pass() THEN {
+                keyID() <- alias();
+                password() <- pass();
+                sign(s, edsService());
+            } ELSE {
+                signError() <- 'Alias или Пароль ключа не задан';
+                IF interactive THEN {
+                    MESSAGE provider + ' Акт приемки ' + actDifNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
+                }
+                logToFile('edi', provider + ' error: Alias or Password for key not found');
+            }
+            RETURN;
+        }
+    }
+}
+
+getSignedDocumentSupplierV2 (STRING[100] provider, ECreditNote e, STRING s, BOOLEAN interactive) + {
+    IF provider == 'TopBy' THEN {
+        signError() <- NULL;
+        base64Signature() <- NULL;
+        LOCAL edsService = EDSService ();
+        edsService() <- EDSServiceSupplierV2(e, interactive);
+        IF edsApplication(edsService()) == EDSApplication.sccp THEN {
+            LOCAL alias = STRING[150] ();
+            LOCAL pass = STRING[100] ();
+            alias() <- aliasEDSServiceSupplierV2(e, interactive);
+            pass() <- passwordEDSServiceSupplierV2(e, interactive);
+            IF alias() AND pass() THEN {
+                keyID() <- alias();
+                password() <- pass();
+                sign(s, edsService());
+            } ELSE {
+                signError() <- 'Alias или Пароль ключа не задан';
+                IF interactive THEN {
+                    MESSAGE provider + ' Акт приемки ' + actDifNumber(e) + ' не подписан: Alias или Пароль ключа не задан' NOWAIT;
                 }
                 logToFile('edi', provider + ' error: Alias or Password for key not found');
             }

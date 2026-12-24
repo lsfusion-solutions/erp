@@ -273,7 +273,7 @@ createEInvoiceTN2 'Создать ЭТН-2' (Consignment invoice) {
                 isTN2(ei) <- TRUE;
                 fillEInvoiceData(ei, invoice);
 
-                FOR consignment(ConsignmentDetail detail) == invoice ORDER index(detail) NEW ed = EInvoiceDetail DO {
+                FOR consignment(ConsignmentDetail detail) == invoice ORDER index(detail) INLINE NEW ed = EInvoiceDetail DO {
                     eInvoice(ed) <- ei;
                     fillEInvoiceDetailData(ed, detail);
                     
@@ -404,6 +404,85 @@ showAttributesEInvoice 'Просмотреть атрибуты ЭТТН' (Invoi
 
 hasMessages (EInvoice e) = GROUP SUM 1 IF eInvoice(EInvoiceMessage m) == e; 
 
+canAcceptECreditNote = ABSTRACT CASE BOOLEAN (Invoice);
+applyECreditNoteToInvoice ABSTRACT LIST (Invoice, ECreditNote);
+// флаги точек расширения (NESTED для передачи из NEWSESSION)
+handledAcceptECreditNote = DATA LOCAL NESTED BOOLEAN ();
+cancelECreditNoteApply = DATA LOCAL NESTED BOOLEAN ();
+overAcceptECreditNote ABSTRACT LIST (Invoice, ECreditNote);
+matchECreditNoteDetail (EInvoiceDetail eid, ECreditNoteDetail ed) =
+    (lineItemShipperID(ed) AND lineItemSupplierID(eid) == lineItemShipperID(ed))
+    OR (lineItemID(ed) AND (lineItemID(eid) == lineItemID(ed)
+        OR (length(ltrim(lineItemID(ed), '0')) > 0 AND ltrim(lineItemID(eid), '0') == ltrim(lineItemID(ed), '0'))));
+matchECreditNoteSku (Sku s, ECreditNoteDetail ed) =
+    (lineItemShipperID(ed) AND id(s) == lineItemShipperID(ed))
+    OR (lineItemID(ed) AND (GTINBarcode(s) == lineItemID(ed)
+        OR (length(ltrim(lineItemID(ed), '0')) > 0 AND ltrim(GTINBarcode(s), '0') == ltrim(lineItemID(ed), '0'))
+        OR s == (OVERRIDE skuGTIN(lineItemID(ed)), skuGTIN(STRING[15](ltrim(lineItemID(ed), '0'))))));
+hasECreditNote (Invoice i) = GROUP MAX TRUE IF eInvoice(ECreditNote ec) == eInvoice(i);
+
+showAttributesECreditNote 'Просмотреть акт' (ECreditNote ec) {
+    NEWSESSION {
+        SHOW eCreditNote OBJECTS c = ec DOCKED READONLY;
+    }
+} IMAGE 'edit.png';
+
+acceptECreditNote 'Принять акт приемки' (Invoice i, ECreditNote ec) {
+    IF NOT canAcceptECreditNote(i) THEN {
+        MESSAGE 'Автоматическое обновление количества по акту доступно только для пользовательских накладных';
+        RETURN;
+    }
+    IF isCancel(ec) THEN {
+        MESSAGE 'Запрещено принимать отмененный акт приемки';
+        RETURN;
+    }
+    IF exportedSupplier(ec) OR exportedNoticeSupplier(ec) THEN {
+        MESSAGE 'По акту приемки уже отправлен ответ или уведомление об изменении';
+        RETURN;
+    }
+    IF askPasswordEDSService() AND NOT passwordEDSService() THEN {
+        DIALOG passwordEDSService DO {} ELSE { RETURN; };
+    }
+    handledAcceptECreditNote() <- NULL;
+    overAcceptECreditNote(i, ec);
+    IF NOT handledAcceptECreditNote() THEN NEWSESSION {
+        cancelECreditNoteApply() <- NULL;
+        applyECreditNoteToInvoice(i, ec);
+        IF NOT cancelECreditNoteApply() THEN {
+            APPLY;
+            IF NOT canceled() THEN {
+                in(ECreditNote e) <- e == ec;
+                signAndSendSupplierCreditNoteEDI();
+                in(ECreditNote e) <- NULL;
+            }
+        }
+    }
+} CONFIRM;
+
+rejectECreditNote 'Отклонить акт (уведомление 2750)' (Invoice i, ECreditNote ec) {
+    IF isCancel(ec) THEN {
+        MESSAGE 'Запрещено отклонять отмененный акт приемки';
+        RETURN;
+    }
+    IF exportedSupplier(ec) OR exportedNoticeSupplier(ec) THEN {
+        MESSAGE 'По акту приемки уже отправлен ответ или уведомление об изменении';
+        RETURN;
+    }
+    NEWSESSION {
+        in(ECreditNote e) <- e == ec;
+        signAndSendNoticeSupplierCreditNoteEDI();
+        in(ECreditNote e) <- NULL;
+    }
+}
+
+signAndSendBlrapnSupplierECreditNote 'Извещение о прочтении (поставщик)' (ECreditNote ec) {
+    NEWSESSION {
+        in(ECreditNote e) <- e == ec;
+        signAndSendBlrapnSupplierCreditNoteEDI();
+        in(ECreditNote e) <- NULL;
+    }
+}
+
 META defineInvoiceEinvoice (dumb)
     EXTEND FORM invoices
         PROPERTIES READONLY PANEL numberEInvoice(i)
@@ -421,6 +500,14 @@ META defineInvoiceEinvoice (dumb)
         PROPERTIES(i) SHOWIF (eInvoice(i) AND NOT hidePrintEInvoice(i))
                       printConsignmentEInvoiceAttachment,  printConsignmentEInvoice, 
                       printConsignmentEAttachment, printConsignmentEAttachmentXLSX
+        OBJECTS ec = ECreditNote GRID
+        PROPERTIES(ec) READONLY importedSupplier, exportedBlrapnSupplier, exportedSupplier, exportedNoticeSupplier,
+            isCancel, actDifNumber, actDifDate, statusDescription BACKGROUND backgroundStatusDescription(ec)
+        PROPERTIES TOOLBAR showAttributesECreditNote(ec)
+        PROPERTIES TOOLBAR acceptECreditNote(i, ec) SHOWIF (canAcceptECreditNote(i) AND importedSupplier(ec) AND NOT isCancel(ec) AND NOT exportedSupplier(ec) AND NOT exportedNoticeSupplier(ec))
+        PROPERTIES TOOLBAR rejectECreditNote(i, ec) SHOWIF (importedSupplier(ec) AND NOT isCancel(ec) AND NOT exportedSupplier(ec) AND NOT exportedNoticeSupplier(ec))
+        PROPERTIES TOOLBAR signAndSendBlrapnSupplierECreditNote(ec) SHOWIF (importedSupplier(ec) AND NOT exportedBlrapnSupplier(ec))
+        FILTERS eInvoice(ec) == eInvoice(i)
     ;
     
     DESIGN invoices {
@@ -454,6 +541,10 @@ META defineInvoiceEinvoice (dumb)
                     NEW exportEI {
                         horizontal = TRUE;
                         MOVE PROPERTY (printConsignmentEAttachmentXLSX(i));
+                    }
+                    MOVE BOX(ec) {
+                        caption = 'Акты приемки (расхождений)';
+                        showIf = hasECreditNote(i);
                     }
                 }
             }

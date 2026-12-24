@@ -341,6 +341,50 @@ overImportEInvoices(LegalEntity le, STRING provider) + {
     }
 }
 
+GROUP cancelDocument;
+cancelDocId = DATA LOCAL STRING ();
+responseIdTop = DATA LOCAL STRING ();
+
+FORM importEactdif
+    PROPERTIES() id, responseIdTop EXTID 'responseId'
+    PROPERTIES() IN responseDocument responseDocId EXTID 'id'
+    PROPERTIES() IN cancelDocument cancelDocId EXTID 'id'
+
+    OBJECTS changeRequestList = INTEGER
+    PROPERTIES(changeRequestList) changeReason, id6 EXTID 'id', signatureDate, signatureTime
+    FILTERS imported(changeRequestList)
+;
+
+loadEactdifDetailsV2 (ECreditNote ec, LegalEntity le, STRING provider) {
+    IF documentIdV2(ec) THEN {
+        LOCAL result = FILE ();
+        logToFile('edi', provider + ' (' + loginProfile(le) + ') GET /api/v1/EACTDIF/' + documentIdV2(ec));
+        EXTERNAL HTTP GET url(profile(le)) + 'EACTDIF/' + documentIdV2(ec) HEADERS headersV2 TO result;
+        IF statusHttp() == 200 THEN {
+            responseDocId() <- NULL;
+            responseIdTop() <- NULL;
+            cancelDocId() <- NULL;
+            id6(INTEGER ii) <- NULL;
+            IMPORT importEactdif JSON FROM result();
+            changeRequestIdV2(ec) <- GROUP LAST id6(INTEGER ii) ORDER signatureDate(ii), signatureTime(ii), ii;
+            responseDocumentIdV2(ec) <- OVERRIDE responseIdTop(), responseDocId();
+            cancelDocumentIdV2(ec) <- cancelDocId();
+        } ELSE {
+            logToFile('edi', provider + ' (' + loginProfile(le) + ') GET /api/v1/EACTDIF/' + documentIdV2(ec) + ': неожиданный ответ ' + statusHttp());
+        }
+    }
+}
+
+overImportEActdifs(LegalEntity le, STRING provider) + {
+    NEWSESSION NESTED LOCAL {
+        FOR eCreditNoteActDifNumber(documentNumber(INTEGER i)) = ECreditNote ec AND eactdifVersionChangedV2(i) ORDER dateTime(i), i DO {
+            documentIdV2(ec) <- id(i);
+            loadEactdifDetailsV2(ec, le, provider);
+        }
+        APPLY NESTED LOCAL;
+    }
+}
+
 sentDirV2 (STRING[100] outputDir) = outputDir + '/sent/invoices/' + toChar(currentDate(), 'yyyyMMdd');
 sentPathV2 (STRING[100] outputDir, DATETIME dateTime) = sentDirV2(outputDir) + '/' + 'blrwbr-' + toChar(dateTime, 'YYYY-MM-DD-HH24-MI-SS-MS');
 

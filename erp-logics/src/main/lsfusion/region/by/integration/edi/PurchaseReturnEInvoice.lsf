@@ -1,6 +1,6 @@
 MODULE PurchaseReturnEInvoice;
 
-REQUIRE PurchaseReturnInvoice, ConsignmentEInvoice;
+REQUIRE ConsignmentEInvoice, PurchaseReturnShipment;
 
 NAMESPACE PurchaseReturn;
 
@@ -48,3 +48,84 @@ WHEN SETCHANGED(deliveryNoteNumber(Consignment.eInvoice(Invoice i))) AND changeN
 
 skipShowEdit(Invoice i) += (exportedSupplier(eInvoice(i)) OR eInvoice(i) AND skipEditEInvoiceStrictMode()) 
     AND NOT allowChangeSignedEDIInvoice(currentUser()) AND NOT allowEditCreatedEInvoice();
+
+canAcceptECreditNote(Invoice.Invoice i) += WHEN i IS PurchaseReturn.UserInvoice THEN TRUE;
+
+//логика сопоставления строк синхронна с SaleEInvoice
+applyECreditNoteToInvoice(Invoice.Invoice i, ECreditNote ec) + {
+    IF i IS PurchaseReturn.Invoice AND NOT i IS PurchaseReturn.UserInvoice THEN {
+        MESSAGE 'Автоматическое обновление количества по акту доступно только для пользовательских накладных';
+        cancelECreditNoteApply() <- TRUE;
+        RETURN;
+    }
+    FOR PurchaseReturn.UserInvoice ui == i DO {
+        IF NOT createShipment(ui) THEN {
+            IF (GROUP SUM 1 IF invoice(invoiceDetail(PurchaseReturn.ShipmentDetail sd)) == ui) THEN {
+                MESSAGE 'По накладной ' + (OVERRIDE number(ui), '') + ' уже оформлена отдельная поставка. Автоматическое обновление отгружаемого количества невозможно.';
+                cancelECreditNoteApply() <- TRUE;
+                RETURN;
+            }
+            createShipment(ui) <- TRUE;
+            executeLocalEvents();
+        }
+        LOCAL target = PurchaseReturn.UserInvoiceDetail ();
+        LOCAL matched = BOOLEAN (PurchaseReturn.UserInvoiceDetail);
+        FOR eCreditNote(ECreditNoteDetail ed) == ec ORDER lineItemNumber(ed), ed DO {
+            target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                AND (GROUP MAX TRUE IF eInvoice(EInvoiceDetail eid) == eInvoice(ec) AND invoiceDetail(eid) == d
+                    AND lineItemNumber(eid) == lineItemNumber(ed)
+                    AND quantityDespatched(eid) == quantityDespatched(ed)
+                    AND matchECreditNoteDetail(eid, ed));
+            IF NOT target() THEN
+                target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                    AND (GROUP MAX TRUE IF eInvoice(EInvoiceDetail eid) == eInvoice(ec) AND invoiceDetail(eid) == d
+                        AND quantityDespatched(eid) == quantityDespatched(ed)
+                        AND matchECreditNoteDetail(eid, ed));
+            IF NOT target() THEN
+                target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                    AND (GROUP MAX TRUE IF eInvoice(EInvoiceDetail eid) == eInvoice(ec) AND invoiceDetail(eid) == d
+                        AND lineItemNumber(eid) == lineItemNumber(ed)
+                        AND matchECreditNoteDetail(eid, ed));
+            IF NOT target() THEN
+                target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                    AND (GROUP MAX TRUE IF eInvoice(EInvoiceDetail eid) == eInvoice(ec) AND invoiceDetail(eid) == d
+                        AND matchECreditNoteDetail(eid, ed));
+            IF NOT target() THEN
+                target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                    AND quantity(d) == quantityDespatched(ed)
+                    AND matchECreditNoteSku(sku(d), ed);
+            IF NOT target() THEN
+                target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                    AND index(d) == lineItemNumber(ed)
+                    AND matchECreditNoteSku(sku(d), ed);
+            IF NOT target() THEN
+                target() <- GROUP MIN PurchaseReturn.UserInvoiceDetail d IF userInvoice(d) == ui AND NOT matched(d)
+                    AND matchECreditNoteSku(sku(d), ed);
+            IF NOT target() THEN {
+                MESSAGE 'Не удалось сопоставить строку акта №' + (OVERRIDE STRING(lineItemNumber(ed)), '?') + ' (' + (OVERRIDE lineItemName(ed), lineItemID(ed), lineItemShipperID(ed), 'без названия') + ') со строкой накладной ' + (OVERRIDE number(ui), '');
+                cancelECreditNoteApply() <- TRUE;
+                RETURN;
+            }
+            IF (priceAccepted(ed) AND priceDespatched(ed) AND priceAccepted(ed) != priceDespatched(ed))
+                OR (priceReceived(ed) AND priceDespatched(ed) AND priceReceived(ed) != priceDespatched(ed)) THEN {
+                MESSAGE 'В строке акта №' + (OVERRIDE STRING(lineItemNumber(ed)), '?') + ' (' + (OVERRIDE lineItemName(ed), lineItemID(ed), lineItemShipperID(ed), 'без названия') + ') указано расхождение по цене. Автоматическое принятие в накладную не поддерживается.';
+                cancelECreditNoteApply() <- TRUE;
+                RETURN;
+            }
+            FOR PurchaseReturn.UserInvoiceDetail d == target() DO {
+                matched(d) <- TRUE;
+                IF quantityAccepted(ed) THEN {
+                    shipmentQuantity(d) <- quantityAccepted(ed);
+                } ELSE IF quantityNotAccepted(ed) THEN {
+                    shipmentQuantity(d) <- MAX quantityDespatched(ed) (-) quantityNotAccepted(ed), 0.0;
+                } ELSE IF quantityReceived(ed) THEN {
+                    shipmentQuantity(d) <- quantityReceived(ed);
+                } ELSE {
+                    MESSAGE 'В строке акта №' + (OVERRIDE STRING(lineItemNumber(ed)), '?') + ' (' + (OVERRIDE lineItemName(ed), lineItemID(ed), lineItemShipperID(ed), 'без названия') + ') не указано принятое или фактическое количество. Автоматическое принятие невозможно.';
+                    cancelECreditNoteApply() <- TRUE;
+                    RETURN;
+                }
+            }
+        }
+    }
+}

@@ -774,6 +774,11 @@ dateTime 'Дата и время создания акта' = DATA DATETIME (ECr
 documentIdCancel 'Номер сообщения грузополучателя' = DATA STRING[35] (ECreditNote);
 dateTimeCancel 'Дата и время создания акта' = DATA DATETIME (ECreditNote);
 
+documentIdV2 = DATA STRING (ECreditNote);
+responseDocumentIdV2 = DATA STRING (ECreditNote);
+changeRequestIdV2 = DATA STRING (ECreditNote);
+cancelDocumentIdV2 = DATA STRING (ECreditNote);
+
 actDifNumber 'Номер электронного акта приемки' = DATA STRING[46] (ECreditNote) IN id;
 eCreditNoteActDifNumber (number) = GROUP AGGR ECreditNote e BY actDifNumber(e) MATERIALIZED TABLE eInvoiceId;
 actDifDate 'Дата электронного акта приемки' = DATA DATE (ECreditNote);
@@ -803,11 +808,13 @@ customer 'Покупатель' = DATA LegalEntity (ECreditNote);
 unpCustomer 'УНП покупателя' (ECreditNote c) = taxpayerId(customer(c));
 nameCustomer 'Покупатель' (ECreditNote c) = name(customer(c));
 addressCustomer 'Адрес покупателя' (ECreditNote c) = address(customer(c));
-glnCustomer 'GLN покупателя' (ECreditNote c) = GLN(customer(c));
+dataGLNCustomer = DATA STRING[13] (ECreditNote);
+glnCustomer 'GLN покупателя' (ECreditNote c) = OVERRIDE dataGLNCustomer(c), GLNeInvoice(customer(c)), extraGLN(customer(c));
 
 customerStock 'Склад покупателя' = DATA Stock (ECreditNote);
 nameCustomerStock 'Склад покупателя' (ECreditNote c) = name(customerStock(c));
-glnCustomerStock 'GLN склада покупателя' (ECreditNote c) = GLN(customerStock(c));
+dataGLNCustomerStock = DATA STRING[13] (ECreditNote);
+glnCustomerStock 'GLN склада покупателя' (ECreditNote c) = OVERRIDE dataGLNCustomerStock(c), GLN(customerStock(c));
 addressCustomerStock 'Адрес склада покупателя' (ECreditNote c) = address(customerStock(c));
 
 CLASS ECreditNoteSupplierContact 'Представители грузоотправителя электронного акта приемки';
@@ -924,6 +931,13 @@ numberECreditNote 'Акт приемки' (ECreditNoteMessage m) = actDifNumber(
 dateTime 'Дата/время сообщения' = DATA DATETIME (ECreditNoteMessage);
 code 'Код сообщения' = DATA STRING[10] (ECreditNoteMessage);
 description 'Текст сообщения' = DATA STRING[1000] (ECreditNoteMessage);
+referenceDocumentId 'Номер исходного сообщения' = DATA STRING[70] (ECreditNoteMessage);
+isSupplier 'Сообщение поставщика' = DATA BOOLEAN (ECreditNoteMessage);
+isCustomer 'Сообщение покупателя' = DATA BOOLEAN (ECreditNoteMessage);
+good = ABSTRACT CASE BOOLEAN (ECreditNoteMessage);
+currentOrderMessage = GROUP LAST ECreditNoteMessage m ORDER dateTime(m), m BY eCreditNote(m) MATERIALIZED;
+statusDescription 'Статус отправки' (ECreditNote o) = CONCAT ' ', code(currentOrderMessage(o)), description(currentOrderMessage(o)) CHARWIDTH 15;
+backgroundStatusDescription (ECreditNote o) = RGB(255, 238, 238) IF currentOrderMessage(o) AND NOT good(currentOrderMessage(o));
 
 backgroundVAT 'Цвет' (ECreditNoteDetail d) = IF sku(lineItemReceiverID(d)) AND NOT NUMERIC[10,5](valueVAT(d)) == valueVAT(sku(lineItemReceiverID(d)))
     THEN RGB(255,0,0);
@@ -947,7 +961,8 @@ FORM eCreditNotes 'Электронные акты приемки'
     PROPERTIES(c) READONLYIF isReadonly() isCancel
     PROPERTIES(c) READONLY dateTime BACKGROUND background(c), documentId BACKGROUND background(c), actDifNumber, actDifDate, 
         numberEInvoice, dateEInvoice, glnSupplier, nameSupplier, addressSupplier, nameCustomer, glnCustomer, addressCustomer, 
-        nameCustomerStock, contractDate, contractNumber, isTestDocument, cancelDeliveryNoteId
+        nameCustomerStock, contractDate, contractNumber, isTestDocument, cancelDeliveryNoteId,
+        statusDescription BACKGROUND backgroundStatusDescription(c)
     FILTERGROUP notExported
 
     OBJECTS d = ECreditNoteDetail
@@ -960,7 +975,7 @@ FORM eCreditNotes 'Электронные акты приемки'
     FILTERS eCreditNote(d) == c
 
     OBJECTS m = ECreditNoteMessage
-    PROPERTIES(m) READONLY numberECreditNote, dateTime, nameType, nameKind, code, description
+    PROPERTIES(m) READONLY numberECreditNote, referenceDocumentId, dateTime, nameType, nameKind, code, description
     FILTERS eCreditNote(m) == c
     ORDERS dateTime(m)
 
@@ -1050,15 +1065,199 @@ EXTEND FORM eCreditNotes
 @openRawData(ECreditNote,c,eCreditNotes);
 @openRawData(ECreditNoteMessage,m,eCreditNotes);
 
+noticeMessage = DATA LOCAL TEXT ();
+
+FORM signAndSendNotice 'Уведомление об изменении'
+    OBJECTS d = TEXT PANEL
+    PROPERTIES description = VALUE(d)
+;
+DESIGN signAndSendNotice {
+    OBJECTS {
+        MOVE PROPERTY(description) {
+            caption = 'Текст';
+            valueSize = (400, 128);
+            captionVertical = TRUE;
+        }
+    }
+}
+
+exportBlradfDateTime = DATA LOCAL NESTED DATETIME();
+hideMessageHeaderBlradf = DATA LOCAL BOOLEAN ();
+
+blradfMessageID = DATA LOCAL NESTED STRING[35]();
 blradfMsgSenderID = DATA LOCAL NESTED STRING[13]();
 blradfMsgReceiverID = DATA LOCAL NESTED STRING[13]();
-GROUP securityBuyer EXTID 'SecurityBuyer';
-blradfSecurityID = DATA LOCAL NESTED STRING[14]();
-blradfCertificateID = DATA LOCAL NESTED STRING[256]();
-blradfSecurityPartyID = DATA LOCAL NESTED STRING[512]();
-blradfCreationSignatureDate = DATA LOCAL NESTED STRING[8]();
-blradfCreationSignatureTime = DATA LOCAL NESTED STRING[15]();
-blradfSignatureValue = DATA LOCAL NESTED TEXT();
-
+blradfTestIndicator = DATA LOCAL NESTED STRING[1]();
 blradfDate = DATA LOCAL NESTED DATE();
 blradfCreationDateTime = DATA LOCAL NESTED DATETIME ();
+blradfMsgDateTime = DATA LOCAL NESTED DATETIME();
+
+GROUP actDif EXTID 'Actdif';
+blradfID = DATA LOCAL NESTED STRING[35]();
+blradfFunctionCode = DATA LOCAL NESTED STRING[3]();
+blradfActDifNumber = DATA LOCAL NESTED STRING[46]();
+blradfContractNumber = DATA LOCAL NESTED STRING[70]();
+blradfContractDate = DATA LOCAL NESTED DATE();
+blradfCurrency = DATA LOCAL NESTED STRING[3]();
+blradfCorrectField = DATA LOCAL NESTED STRING[2560]();
+blradfCancelDeliveryNoteId = DATA LOCAL NESTED STRING[46]();
+
+GROUP blradfReferenceDocument EXTID 'ReferenceDocument' : actDif;
+blradfDeliveryNoteType = DATA LOCAL NESTED NUMERIC[3,0]();
+blradfDeliveryNoteNumber = DATA LOCAL NESTED STRING[70]();
+blradfDeliveryNoteDate = DATA LOCAL NESTED DATE();
+
+GROUP blradfShipper EXTID 'Shipper' : actDif;
+blradfSupplierGLN = DATA LOCAL NESTED STRING[13]();
+blradfSupplierUNP = DATA LOCAL NESTED STRING[19]();
+blradfSupplierName = DATA LOCAL NESTED STRING[275]();
+blradfSupplierAddress = DATA LOCAL NESTED STRING[150]();
+
+GROUP blradfReceiver EXTID 'Receiver' : actDif;
+blradfCustomerGLN = DATA LOCAL NESTED STRING[13]();
+blradfCustomerUNP = DATA LOCAL NESTED STRING[19]();
+blradfCustomerName = DATA LOCAL NESTED STRING[275]();
+blradfCustomerAddress = DATA LOCAL NESTED STRING[150]();
+
+GROUP blradfShipTo EXTID 'ShipTo' : actDif;
+blradfCustomerStockGLN = DATA LOCAL NESTED STRING[13]();
+blradfCustomerStockAddress = DATA LOCAL NESTED STRING[150]();
+
+blradfShipperContact = DATA LOCAL NESTED STRING[150](INTEGER);
+blradfReceiverContact = DATA LOCAL NESTED STRING[150](INTEGER);
+blradfExtraFieldName = DATA LOCAL NESTED STRING[255](INTEGER);
+blradfExtraFieldCode = DATA LOCAL NESTED STRING[6](INTEGER);
+blradfExtraFieldValue = DATA LOCAL NESTED STRING[2560](INTEGER);
+
+blradfLineItemNumber = DATA LOCAL NESTED INTEGER(INTEGER);
+blradfLineItemID = DATA LOCAL NESTED STRING[14](INTEGER);
+blradfLineItemShipperID = DATA LOCAL NESTED STRING[100](INTEGER);
+blradfLineItemReceiverID = DATA LOCAL NESTED STRING[100](INTEGER);
+blradfLineItemName = DATA LOCAL NESTED STRING[500](INTEGER);
+blradfItemCustomCode = DATA LOCAL NESTED STRING[10](INTEGER);
+blradfItemCustomCodeOther = DATA LOCAL NESTED STRING[4](INTEGER);
+blradfLineItemQuantityUOM = DATA LOCAL NESTED STRING[3](INTEGER);
+blradfAdditionalInformation = DATA LOCAL NESTED STRING[512](INTEGER);
+blradfValueVAT = DATA LOCAL NESTED STRING[7](INTEGER);
+
+blradfQuantityDespatched = DATA LOCAL NESTED NUMERIC[16,5](INTEGER);
+blradfPriceDespatched = DATA LOCAL NESTED NUMERIC[16,2](INTEGER);
+blradfSumDespatched = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfVATSumDespatched = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfInvoiceSumDespatched = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+
+blradfQuantityReceived = DATA LOCAL NESTED NUMERIC[16,5](INTEGER);
+blradfPriceReceived = DATA LOCAL NESTED NUMERIC[16,2](INTEGER);
+blradfSumReceived = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfVATSumReceived = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfInvoiceSumReceived = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+
+blradfQuantityAccepted = DATA LOCAL NESTED NUMERIC[16,5](INTEGER);
+blradfPriceAccepted = DATA LOCAL NESTED NUMERIC[16,2](INTEGER);
+blradfSumAccepted = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfVATSumAccepted = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfInvoiceSumAccepted = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+
+blradfQuantityNotAccepted = DATA LOCAL NESTED NUMERIC[16,5](INTEGER);
+blradfPriceNotAccepted = DATA LOCAL NESTED NUMERIC[16,2](INTEGER);
+blradfSumNotAccepted = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfVATSumNotAccepted = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+blradfInvoiceSumNotAccepted = DATA LOCAL NESTED NUMERIC[18,2](INTEGER);
+
+GROUP blradfSpecialPart EXTID 'SpecialPart';
+blradfSigSecurityID = DATA LOCAL NESTED STRING[14](INTEGER);
+blradfSigCertificateID = DATA LOCAL NESTED STRING[256](INTEGER);
+blradfSigSecurityPartyID = DATA LOCAL NESTED STRING[512](INTEGER);
+blradfSigSigningTime = DATA LOCAL NESTED STRING[15](INTEGER);
+blradfSigSignatureValue = DATA LOCAL NESTED TEXT(INTEGER);
+blradfSigSubjectSide = DATA LOCAL NESTED INTEGER(INTEGER);
+
+blradfSignatureCount () = OVERRIDE (GROUP SUM 1 IF blradfSigSignatureValue(INTEGER s) OR blradfSigSecurityID(s)), 0;
+
+FORM blradf
+    PROPERTIES() IN messageHeader
+        blradfMessageID EXTID 'MessageID',
+        blradfMsgDateTime EXTID 'MsgDateTime',
+        blradfMsgSenderID EXTID 'MsgSenderID',
+        blradfMsgReceiverID EXTID 'MsgReceiverID',
+        blradfTestIndicator EXTID 'TestIndicator'
+    PROPERTIES() IN actDif
+        blradfID EXTID 'ID',
+        blradfCreationDateTime EXTID 'CreationDateTime',
+        blradfFunctionCode EXTID 'FunctionCode',
+        blradfActDifNumber EXTID 'ActDifNumber',
+        blradfDate EXTID 'ActDifDate',
+        blradfContractNumber EXTID 'ContractNumber',
+        blradfContractDate EXTID 'ContractDate',
+        blradfCurrency EXTID 'Currency',
+        blradfCorrectField EXTID 'CorrectField',
+        blradfCancelDeliveryNoteId EXTID 'CancelDeliveryNoteID'
+    PROPERTIES() IN blradfReferenceDocument
+        blradfDeliveryNoteType EXTID 'Type',
+        blradfDeliveryNoteNumber EXTID 'ID',
+        blradfDeliveryNoteDate EXTID 'Date'
+    PROPERTIES() IN blradfShipper
+        blradfSupplierGLN EXTID 'GLN',
+        blradfSupplierUNP EXTID 'VATRegistrationNumber',
+        blradfSupplierName EXTID 'Name',
+        blradfSupplierAddress EXTID 'Address'
+    PROPERTIES() IN blradfReceiver
+        blradfCustomerGLN EXTID 'GLN',
+        blradfCustomerUNP EXTID 'VATRegistrationNumber',
+        blradfCustomerName EXTID 'Name',
+        blradfCustomerAddress EXTID 'Address'
+    PROPERTIES() IN blradfShipTo
+        blradfCustomerStockGLN EXTID 'GLN',
+        blradfCustomerStockAddress EXTID 'Address'
+
+    OBJECTS sc = INTEGER EXTID 'ShipperContact' IN actDif
+    PROPERTIES(sc) blradfShipperContact EXTID 'Contact'
+
+    OBJECTS rc = INTEGER EXTID 'ReceiverContact' IN actDif
+    PROPERTIES(rc) blradfReceiverContact EXTID 'Contact'
+
+    OBJECTS ef = INTEGER EXTID 'ExtraField' IN actDif
+    PROPERTIES(ef) blradfExtraFieldName EXTID 'FieldName',
+        blradfExtraFieldCode EXTID 'FieldCode',
+        blradfExtraFieldValue EXTID 'FieldValue'
+
+    OBJECTS i = INTEGER EXTID 'LineItem' IN actDif
+    PROPERTIES(i) blradfLineItemNumber EXTID 'LineItemNumber',
+        blradfLineItemID EXTID 'LineItemID',
+        blradfLineItemShipperID EXTID 'LineItemShipperID',
+        blradfLineItemReceiverID EXTID 'LineItemReceiverID',
+        blradfLineItemName EXTID 'LineItemName',
+        blradfItemCustomCode EXTID 'ItemCustomCode',
+        blradfItemCustomCodeOther EXTID 'ItemCustomCodeOther',
+        blradfLineItemQuantityUOM EXTID 'LineItemQuantityUOM',
+        blradfAdditionalInformation EXTID 'AdditionalInformation',
+        blradfValueVAT EXTID 'TaxRate',
+        blradfQuantityDespatched EXTID 'QuantityDespatched',
+        blradfPriceDespatched EXTID 'LineItemPriceWithoutCharges',
+        blradfSumDespatched EXTID 'LineItemAmountWithoutCharges',
+        blradfVATSumDespatched EXTID 'LineItemAmountCharges',
+        blradfInvoiceSumDespatched EXTID 'LineItemAmountOrdered',
+        blradfQuantityReceived EXTID 'QuantityReceivedFact',
+        blradfPriceReceived EXTID 'LineItemFactPrice',
+        blradfSumReceived EXTID 'LineItemAmountWithoutChargesReceivedFact',
+        blradfVATSumReceived EXTID 'LineItemAmountChargesFact',
+        blradfInvoiceSumReceived EXTID 'LineItemAmountReceivedFact',
+        blradfQuantityAccepted EXTID 'QuantityAccepted',
+        blradfPriceAccepted EXTID 'LineItemPriceAccepted',
+        blradfSumAccepted EXTID 'LineItemAmountAcceptedWithoutCharges',
+        blradfVATSumAccepted EXTID 'LineItemAmountChargesAccepted',
+        blradfInvoiceSumAccepted EXTID 'AmountAccepted',
+        blradfQuantityNotAccepted EXTID 'QuantityNotAccepted',
+        blradfPriceNotAccepted EXTID 'LineItemPriceDeliveredNotAccepted',
+        blradfSumNotAccepted EXTID 'AmountReceivedDeliveredNotAcceptedWithoutCharges',
+        blradfVATSumNotAccepted EXTID 'LineItemAmountChargesNotAccepted',
+        blradfInvoiceSumNotAccepted EXTID 'AmountNotAccepted'
+
+    OBJECTS sig = INTEGER EXTID 'Signature' IN blradfSpecialPart
+    PROPERTIES(sig) blradfSigSecurityID EXTID 'SecurityID',
+        blradfSigCertificateID EXTID 'CertificateID',
+        blradfSigSecurityPartyID EXTID 'SecurityPartyID',
+        blradfSigSigningTime EXTID 'SigningTime',
+        blradfSigSignatureValue EXTID 'SignatureValue',
+        blradfSigSubjectSide EXTID 'CertificateSubjectSide'
+;

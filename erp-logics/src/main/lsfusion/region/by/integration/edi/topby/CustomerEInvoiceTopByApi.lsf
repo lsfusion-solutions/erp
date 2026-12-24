@@ -612,7 +612,7 @@ signAndSendCustomerECreditNote(ECreditNote c, STRING[100] login, STRING[100] pas
                             TRY{ mkdir(outputDir + '/sent/invoices/' + toChar(currentDate(),'yyyyMMdd')); }
                             WRITE contentSubXML() TO outputDir + '/sent/invoices/' + toChar(currentDate(),'yyyyMMdd') + '/' + 'blradf-' + toChar(exportBlradfDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                         }
-                        name() <- 'blradf-' + toChar(exportBlrdnrDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
+                        name() <- 'blradf-' + toChar(exportBlradfDateTime(),'YYYY-MM-DD-HH24-MI-SS-MS');
                         documentType() <- 'BLRADF';
                         getSignedDocumentCustomer(provider, c, contentSubXML(), TRUE);
                         IF signError() THEN {
@@ -687,15 +687,54 @@ signAndSendCustomerECreditNote(ECreditNote c, STRING[100] login, STRING[100] pas
     }
 }
 
+sendAutoBlrapnCustomerV2 ABSTRACT LIST (ECreditNote, STRING[100]);
+sendAutoBlrapn2651CustomerV2 ABSTRACT LIST (ECreditNote, STRING[100]);
+
 overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, BOOLEAN disableConfirmation, STRING[100] provider) + {
     IF lower(documentType(i)) == 'blradf' THEN {
         TRY {
             IMPORT blradf XML FROM data(i);
+            LOCAL totalSigs = INTEGER ();
+            totalSigs() <- OVERRIDE (countSignatures(i) IF countSignatures(i) > 0), blradfSignatureCount(), 0;
             //в сообщениях без заголовка адресата определяем по числу подписей конверта:
             //со второй подписью акт возвращается покупателю, с одной - приходит поставщику
-            IF blradfMsgReceiverID() == blradfCustomerGLN() OR (NOT blradfMsgReceiverID() AND countSignatures(i) > 1) THEN {
+            IF (blradfMsgReceiverID() AND blradfCustomerGLN() != blradfSupplierGLN() AND blradfMsgReceiverID() == blradfCustomerGLN())
+                OR ((NOT blradfMsgReceiverID() OR blradfCustomerGLN() == blradfSupplierGLN()) AND totalSigs() > 1) THEN {
                 FOR ECreditNote ec == eCreditNoteActDifNumber(blradfActDifNumber()) DO {
-                    IF NOT disableAutoBlrapn() THEN {
+                    IF useV2(provider) THEN {
+                        NEWSESSION NESTED LOCAL {
+                            importedCustomer(ec) <- TRUE;
+                            IF NOT eCreditNoteMessage(ec, 'adfc' + blradfID(), EInvoiceMessageKind.in) THEN NEW m = ECreditNoteMessage {
+                                number(m) <- 'adfc' + blradfID();
+                                eCreditNote(m) <- ec;
+                                kind(m) <- EInvoiceMessageKind.in;
+                            }
+                            FOR ECreditNoteMessage m == eCreditNoteMessage(ec, 'adfc' + blradfID(), EInvoiceMessageKind.in) DO {
+                                dateTime(m) <- OVERRIDE blradfMsgDateTime(), blradfCreationDateTime();
+                                code(m) <- blradfFunctionCode();
+                                type(m) <- ECreditNoteMessageType.blradf;
+                                isCustomer(m) <- TRUE;
+                                archiveFile(m) <- ediFile(id(i));
+                            }
+                            APPLY NESTED LOCAL;
+                            IF canceled() THEN {
+                                logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' failed: ' + applyMessage());
+                                eCreditNotesFailed() <- eCreditNotesFailed() + 1;
+                            } ELSE {
+                                markEDIFile(id(i), TRUE, NULL);
+                                IF NOT disableAutoBlrapn() AND NOT exportedBlrapnCustomer(ec) THEN {
+                                    sendAutoBlrapnCustomerV2(ec, provider);
+                                    IF NOT sendBlrapnFault() THEN {
+                                        APPLY NESTED LOCAL;
+                                        IF canceled() THEN
+                                            logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ': apply auto BLRAPN V2 canceled ' + applyMessage());
+                                    }
+                                }
+                                logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' succeeded');
+                                blradfCount() <- blradfCount() + 1;
+                            }
+                        }
+                    } ELSE IF NOT disableAutoBlrapn() THEN {
                         LOCAL contentSubXML = FILE();
                         blrapnDateTime() <- currentDateTimeMillis();
                         blrapnMsgSender() <- glnCustomer(ec);
@@ -734,7 +773,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                 envelopeReceiver() <- glnSupplier(ec);
                                 envelopeDeliveryPoint() <- glnCustomerStock(ec);
                                 envelopeDocumentType() <- 'BLRAPN';
-                                envelopeContent() <- encodedBase64();
+                                envelopeContent() <- signResult();
                                 EXPORT envelope XML TO ixml;
                                 sendRequestEDI(url, ixml());
                                 logToFile('edi', provider + ' SendECreditNote ' + actDifNumber(ec) +' request sent');
@@ -745,11 +784,11 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                     eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                                 } ELSE {
                                     toMilliseconds(blrapnDateTime());
-                                    blrapn(ec) <- STRING[14](resultMilliseconds());
                                     logToFile('edi', provider + ' SendECreditNote ' + actDifNumber(ec) + ' request succeeded');
                                     //извещение уже отправлено, поэтому подтверждаем до сохранения: при повторной обработке оно ушло бы снова
                                     confirmMessage(i, login, password, url, provider, NULL, NULL, disableConfirmation, NULL);
                                     NEWSESSION NESTED LOCAL {
+                                        blrapn(ec) <- STRING[35](resultMilliseconds());
                                         exportedBlrapnCustomer(ec) <- TRUE;
                                         NEW em = ECreditNoteMessage {
                                             number(em) <- STRING[35](resultMilliseconds());
@@ -758,20 +797,22 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                                             dateTime(em) <- toDateTimeFormat(toChar(blrapnDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
                                             code(em) <- blrapnCode();
                                             type(em) <- ECreditNoteMessageType.blrapn_blradf;
+                                            isCustomer(em) <- TRUE;
                                             XMLPath(em) <- archiveDir + '/sent/invoices/' + toChar(currentDate(), 'yyyyMMdd') + '/' + 'blrapn-' + toChar(blrapnDateTime(), 'YYYY-MM-DD-HH24-MI-SS-MS');
                                         }
 
                                         importedCustomer(ec) <- TRUE;
 
-                                        IF NOT eCreditNoteMessage(ec, 'adf' + blradfID(), EInvoiceMessageKind.in) THEN NEW m = ECreditNoteMessage {
-                                            number(m) <- 'adf' + blradfID();
+                                        IF NOT eCreditNoteMessage(ec, 'adfc' + blradfID(), EInvoiceMessageKind.in) THEN NEW m = ECreditNoteMessage {
+                                            number(m) <- 'adfc' + blradfID();
                                             eCreditNote(m) <- ec;
                                             kind(m) <- EInvoiceMessageKind.in;
                                         }
-                                        FOR ECreditNoteMessage m == eCreditNoteMessage(ec, 'adf' + blradfID(), EInvoiceMessageKind.in) DO {
-                                            dateTime(m) <- blradfMsgDateTime();
+                                        FOR ECreditNoteMessage m == eCreditNoteMessage(ec, 'adfc' + blradfID(), EInvoiceMessageKind.in) DO {
+                                            dateTime(m) <- OVERRIDE blradfMsgDateTime(), blradfCreationDateTime();
                                             code(m) <- blradfFunctionCode();
                                             type(m) <- ECreditNoteMessageType.blradf;
+                                            isCustomer(m) <- TRUE;
                                             archiveFile(m) <- ediFile(id(i));
                                         }
                                         APPLY NESTED LOCAL;
@@ -798,15 +839,16 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                         NEWSESSION NESTED LOCAL {
                             importedCustomer(ec) <- TRUE;
                             
-                            IF NOT eCreditNoteMessage(ec, 'adf' + blradfID(), EInvoiceMessageKind.in) THEN NEW m = ECreditNoteMessage {
-                                number(m) <-  'adf' + blradfID();
+                            IF NOT eCreditNoteMessage(ec, 'adfc' + blradfID(), EInvoiceMessageKind.in) THEN NEW m = ECreditNoteMessage {
+                                number(m) <-  'adfc' + blradfID();
                                 eCreditNote(m) <- ec;
                                 kind(m) <- EInvoiceMessageKind.in;
                             }
-                            FOR ECreditNoteMessage m == eCreditNoteMessage(ec, 'adf' + blradfID(), EInvoiceMessageKind.in) DO {
-                                dateTime(m) <- blradfMsgDateTime();
+                            FOR ECreditNoteMessage m == eCreditNoteMessage(ec, 'adfc' + blradfID(), EInvoiceMessageKind.in) DO {
+                                dateTime(m) <- OVERRIDE blradfMsgDateTime(), blradfCreationDateTime();
                                 code(m) <- blradfFunctionCode();
                                 type(m) <- ECreditNoteMessageType.blradf;
+                                isCustomer(m) <- TRUE;
                                 archiveFile(m) <- ediFile(id(i));
                             }
                             APPLY NESTED LOCAL;
@@ -825,10 +867,6 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                     logToFile('edi', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' failed: ECreditNote ' + (OVERRIDE blradfActDifNumber(), 'NULL') + ' not found');
                     eCreditNotesFailed() <- eCreditNotesFailed() + 1;
                 }
-            } ELSE {
-                logToFile('edi', CONCAT ' ', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' skipped:', 'act ' + (OVERRIDE blradfActDifNumber(), 'NULL'), 'addressed to ' + (OVERRIDE blradfMsgReceiverID(), 'NULL'), 'customer ' + (OVERRIDE blradfCustomerGLN(), 'NULL'), 'signatures ' + (OVERRIDE countSignatures(i), 0));
-                currentSkipReason() <- STRING[200]('addressed to ' + (OVERRIDE blradfMsgReceiverID(), 'supplier') + ', signatures ' + (OVERRIDE countSignatures(i), 0));
-                messagesSkipped() <- messagesSkipped() + 1;
             }
         } CATCH {
             logToFile('edi', CONCAT '\n', provider + ' Parse Message ' + id(i) + ' error:', messageCaughtException(), javaStackTraceCaughtException() IF logStackForException(), lsfStackTraceCaughtException());
@@ -844,18 +882,20 @@ signAndSendBlrapnCustomerECreditNote(ECreditNote ec, STRING[100] login, STRING[1
         TRY {
             IF login AND password THEN {
                 IF EDSServiceCustomer(provider, ec, TRUE) THEN {
+                    LOCAL isNotice2651 = BOOLEAN ();
+                    isNotice2651() <- TRUE IF importedNoticeCustomer(ec) AND NOT exportedNoticeCustomer(ec);
                     LOCAL contentSubXML = FILE();
                     blrapnDateTime() <- currentDateTimeMillis();
                     blrapnMsgSender() <- glnCustomer(ec);
                     blrapnMsgReceiver() <- glnSupplier(ec);
                     blrapnDeliveryNoteId() <- actDifNumber(ec);
                     blrapnDeliveryNoteDate() <- actDifDate(ec);
-                    blrapnReferenceDocumentType() <- 'BLRADF';
-                    blrapnReferenceDocumentId() <- documentId(ec);
-                    blrapnReferenceDocumentDate() <- dateTime(ec);
+                    blrapnReferenceDocumentType() <- IF isNotice2651() THEN 'BLRAPN' ELSE 'BLRADF';
+                    blrapnReferenceDocumentId() <- IF isNotice2651() THEN numberNoticeCustomer(ec) ELSE documentId(ec);
+                    blrapnReferenceDocumentDate() <- IF isNotice2651() THEN dateNoticeCustomer(ec) ELSE dateTime(ec);
                     blrapnShipper() <- glnSupplier(ec);
                     blrapnReceiver() <- glnCustomer(ec);
-                    blrapnCode() <- '2650';
+                    blrapnCode() <- IF isNotice2651() THEN '2651' ELSE '2650';
                     blrapnDescription() <- NULL;
                     toMilliseconds(blrapnDateTime());
                     EXPORT exportBlrapnNew XML TO contentSubXML;
@@ -881,7 +921,7 @@ signAndSendBlrapnCustomerECreditNote(ECreditNote ec, STRING[100] login, STRING[1
                         envelopeReceiver() <- glnSupplier(ec);
                         envelopeDeliveryPoint() <- glnCustomerStock(ec);
                         envelopeDocumentType() <- 'BLRAPN';
-                        envelopeContent() <- encodedBase64();
+                        envelopeContent() <- signResult();
                         EXPORT envelope XML TO ixml;
                         sendRequestEDI(url, ixml());
                         logToFile('edi', provider + ' SendECreditNote ' + actDifNumber(ec) +' request sent');
@@ -891,17 +931,22 @@ signAndSendBlrapnCustomerECreditNote(ECreditNote ec, STRING[100] login, STRING[1
                             MESSAGE provider + ' Акт приемки ' + actDifNumber(ec) + ' не выгружен: ' + requestError() NOWAIT;
                         } ELSE {
                             toMilliseconds(blrapnDateTime());
-                            blrapn(ec) <- STRING[14](resultMilliseconds());
                             logToFile('edi', provider + ' SendECreditNote ' + actDifNumber(ec) + ' request succeeded');
                             NEWSESSION NESTED LOCAL {
-                                exportedBlrapnCustomer(ec) <- TRUE;
+                                blrapn(ec) <- STRING[35](resultMilliseconds());
+                                IF isNotice2651() THEN {
+                                    exportedNoticeCustomer(ec) <- TRUE;
+                                } ELSE {
+                                    exportedBlrapnCustomer(ec) <- TRUE;
+                                }
                                 NEW em = ECreditNoteMessage {
                                     number(em) <- STRING[35](resultMilliseconds());
                                     eCreditNote(em) <- ec;
                                     kind(em) <- EInvoiceMessageKind.out;
                                     dateTime(em) <- toDateTimeFormat(toChar(blrapnDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
                                     code(em) <- blrapnCode();
-                                    type(em) <- ECreditNoteMessageType.blrapn_blradf;
+                                    type(em) <- IF isNotice2651() THEN ECreditNoteMessageType.blrapn_blrapn ELSE ECreditNoteMessageType.blrapn_blradf;
+                                    isCustomer(em) <- TRUE;
                                     XMLPath(em) <- archiveDir + '/sent/invoices/' + toChar(currentDate(), 'yyyyMMdd') + '/' + 'blrapn-' + toChar(blrapnDateTime(), 'YYYY-MM-DD-HH24-MI-SS-MS');
                                 }
                                 APPLY NESTED LOCAL;
@@ -928,13 +973,17 @@ signAndSendBlrapnCustomerECreditNote(ECreditNote ec, STRING[100] login, STRING[1
 
 overReceiveBlrapn (ECreditNoteMessage m, STRING[100] login, STRING[100] password, TEXT url, STRING[100] archiveDir, STRING[100] provider) + {
 
-    IF code(m) == '2750' AND type(m) == ECreditNoteMessageType.blrapn_blradf THEN {
+    IF code(m) == '2750' AND isCustomer(m) AND type(m) == ECreditNoteMessageType.blrapn_blradf THEN {
         importedNoticeCustomer(eCreditNote(m)) <- TRUE;
         numberNoticeCustomer(eCreditNote(m)) <- blrapnDocumentNumber();
         dateNoticeCustomer(eCreditNote(m)) <- blrapnDateTime();
 
         IF NOT disableAutoBlrapn() THEN {
-            IF EDSServiceCustomer(provider, eCreditNote(m), NULL) THEN {
+            IF useV2(provider) THEN {
+                sendAutoBlrapn2651CustomerV2(eCreditNote(m), provider);
+                IF sendBlrapnFault() THEN disableConfirmation(m) <- TRUE;
+                ELSE autoBlrapnSent() <- TRUE;
+            } ELSE IF EDSServiceCustomer(provider, eCreditNote(m), NULL) THEN {
                 LOCAL contentSubXML = FILE();
                 blrapnDateTime() <- currentDateTimeMillis();
                 blrapnMsgSender() <- glnCustomer(eCreditNote(m));
@@ -986,14 +1035,15 @@ overReceiveBlrapn (ECreditNoteMessage m, STRING[100] login, STRING[100] password
                         autoBlrapnSent() <- TRUE;
                         //в сессии ветки: вложенная сессия не видит сообщение m, созданное веткой и ещё не сохранённое,
                         //поэтому eCreditNote(m) в ней пусто и запись не проходит по NONULL
-                        exportedBlrapnCustomer(eCreditNote(m)) <- TRUE;
+                        exportedNoticeCustomer(eCreditNote(m)) <- TRUE;
                         NEW em = ECreditNoteMessage {
                             number(em) <- STRING[35](resultMilliseconds());
                             eCreditNote(em) <- eCreditNote(m);
                             dateTime(em) <- toDateTimeFormat(toChar(blrapnDateTime(), 'yyyy-MM-ddThh24:mi:ss'), 'yyyy-MM-ddThh24:mi:ss');
                             code(em) <- blrapnCode();
                             kind(em) <- EInvoiceMessageKind.out;
-                            type(em) <- type(m);
+                            type(em) <- ECreditNoteMessageType.blrapn_blrapn;
+                            isCustomer(em) <- TRUE;
                             XMLPath(em) <- archiveDir + '/sent/invoices/' + toChar(currentDate(), 'yyyyMMdd') + '/' + 'blrapn-' + toChar(blrapnDateTime(), 'YYYY-MM-DD-HH24-MI-SS-MS');
                         }
                     }
@@ -1006,5 +1056,15 @@ overReceiveBlrapn (ECreditNoteMessage m, STRING[100] login, STRING[100] password
                 disableConfirmation(m) <- TRUE;
             }
         }
+    }
+
+    IF code(m) == '2570' AND isCustomer(m) AND exportedCustomer(eCreditNote(m))
+        AND (IF NOT useV2(provider) AND referenceDocumentId(m) AND (IF isCancel(eCreditNote(m)) THEN documentIdCancel(eCreditNote(m)) ELSE documentId(eCreditNote(m)))
+            THEN referenceDocumentId(m) == (IF isCancel(eCreditNote(m)) THEN documentIdCancel(eCreditNote(m)) ELSE documentId(eCreditNote(m)))
+            ELSE NOT dateTime(m) < sumMinutes((IF isCancel(eCreditNote(m)) THEN dateTimeCancel(eCreditNote(m)) ELSE dateTime(eCreditNote(m))), -5))
+        AND NOT (GROUP SUM 1 IF code(ECreditNoteMessage em) == '2550' AND isCustomer(em) AND eCreditNote(em) == eCreditNote(m) AND NOT kind(em) == EInvoiceMessageKind.out
+            AND (NOT isCancel(eCreditNote(m)) OR referenceDocumentId(em) == referenceDocumentId(m) OR dateTime(em) >= dateTime(m)))
+        AND NOT (GROUP SUM 1 IF code(ECreditNoteMessage em) == '2570' AND isCustomer(em) AND eCreditNote(em) == eCreditNote(m)) > 10 THEN {
+        exportedCustomer(eCreditNote(m)) <- NULL;
     }
 }
