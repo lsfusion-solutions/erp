@@ -149,6 +149,7 @@ newItemTask (Store st, TaskType tt, ISTRING[150] tplName) {
             author(t) <- currentPerformer();
             start(t) <- currentDate();
             requestedItem(t, Item i) <- TRUE WHERE pickedItem(i);
+            Item.in(Item j) <- NULL;
             // Строки бланка заведёт fillRows: событие на создание заполнения отрабатывает
             // после того, как requestedItem уже проставлен в этой же сессии.
             NEW e = Filling { task(e) <- t; template(e) <- template(t); }
@@ -431,6 +432,19 @@ materializeRequested (Task t) {
         requestedItem(t, Item i) <- TRUE WHERE available(i, checkObject(t));
 }
 
+applyRequestedItems (Task t, Item current) {
+    materializeRequested(t);
+    IF NOT (GROUP SUM 1 IF Item.in(Item j) AND NOT rowItem(t, j)) THEN
+        requestedItem(t, current) <- TRUE;
+    requestedItem(t, Item j) <- TRUE WHERE Item.in(j) AND NOT rowItem(t, j);
+    Item.in(Item j) <- NULL;
+    // Строку бланка заводит fillRows, а зовут его только на создание заполнения
+    // (WHEN SET(Filling) в HostRow). Позиция, добавленная позже, без этого осталась
+    // бы в задании, но до бланка не доехала. expandHostRows идемпотентен:
+    // hostRowExists отсекает уже заведённые строки.
+    FOR task(Filling e) = t DO expandHostRows(e);
+}
+
 addRequestedItem 'Добавить' (Task t) {
     // Список класса, а не форма «Товары»: та открывается пустой, пока в дереве
     // классификатора не выбрана группа, и пикером быть не может.
@@ -441,15 +455,7 @@ addRequestedItem 'Добавить' (Task t) {
     // которые в задаче уже стоят, — добавить было бы нечего. Руками добавляют как раз
     // обратное: то, чего система в магазине не видит. Такая строка платформе знакома —
     // HostRow.offSystem помечает её «внесистемной».
-    DIALOG LIST Item INPUT i FILTERS NOT rowItem(t, i) DO {
-        materializeRequested(t);
-        requestedItem(t, i) <- TRUE;
-        // Строку бланка заводит fillRows, а зовут его только на создание заполнения
-        // (WHEN SET(Filling) в HostRow). Позиция, добавленная позже, без этого осталась
-        // бы в задании, но до бланка не доехала. expandHostRows идемпотентен:
-        // hostRowExists отсекает уже заведённые строки.
-        FOR task(Filling e) = t DO expandHostRows(e);
-    }
+    DIALOG LIST Item INPUT i FILTERS NOT rowItem(t, i) DO applyRequestedItems(t, i);
 }
 
 removeRequestedItem 'Убрать' (Task t, Item i) {
