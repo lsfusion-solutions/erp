@@ -47,8 +47,9 @@ createDemandUserOrder 'Создать заказ'(LegalEntity supplier, Stock st
 
 recQuantityDemandOrder  (Sku sku, Stock stock, DATETIME dateTime, DATE dFrom, DATE dTo) =  totalReserve(stock, sku, DATE(dateTime AS DATETIME)) (+) 
                                                                             quantitySold(sku, stock, dFrom, dTo) (-)
-                                                                            currentReservePurchase(sku, stock) (-) 
-                                                                           (currentBalance(sku, stock) IF currentBalance(sku, stock) > 0.0) ; 
+                                                                            prevCurrentReservePurchase(sku, stock) (-) 
+                                                                           (prevCurrentBalance(sku, stock) IF prevCurrentBalance(sku, stock) > 0.0)
+                                                                            (+) extraReserve(sku, stock); 
 
 recommendedQuantityDemandOrder 'Рекомендуемое к закупке кол-во' (Sku sku, Stock stock, DATETIME dateTime, DATE dFrom, DATE dTo) = 
     (ceilRecommendedQuantity(sku, recQuantityDemandOrder(sku, stock, dateTime, dFrom, dTo))) IF recQuantityDemandOrder(sku, stock, dateTime, dFrom, dTo) > 0;
