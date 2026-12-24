@@ -461,6 +461,7 @@ receiveMessagesV2 (LegalEntity le, STRING[100] archiveDir, BOOLEAN disableConfir
                                     logToFile('edi', provider + ' (' + loginProfile(le) + ') ReceiveMessages V2 (EACTDIF): пустой архив для документа ' + id(i));
                                 } ELSE {
                                     LOCAL docHasFailed = BOOLEAN ();
+                                    LOCAL docActSkipped = BOOLEAN ();
                                     FOR FILE f = unzipped(STRING[100] s) ORDER orderArchiveFileV2(s), s DO {
                                         currentDocId() <- id(i);
                                         messageType() <- NULL;
@@ -484,12 +485,20 @@ receiveMessagesV2 (LegalEntity le, STRING[100] archiveDir, BOOLEAN disableConfir
                                                 RETURN;
                                             }
                                             IF NOT ediFile(id(i)) OR NOT processedDateTime(ediFile(id(i))) THEN {
-                                                startReceiveResult();
-                                                overReceiveMessages(i, loginProfile(le), password(profile(le)), url(profile(le)), archiveDir, disableConfirmation, provider);
-                                                IF NOT processedDateTime(ediFile(id(i))) OR (OVERRIDE countReceiveResults(), 0) = (OVERRIDE receiveResultsBefore(), 0) THEN {
-                                                    docHasFailed() <- TRUE;
+                                                IF docActSkipped() AND lower(documentType(i)) == 'blrapn' THEN {
+                                                    logToFile('edi', provider + ' (' + loginProfile(le) + ') Import ECreditNoteMessage ' + id(i) + ' skipped: credit note skipped');
+                                                    messagesSkipped() <- messagesSkipped() + 1;
+                                                } ELSE {
+                                                    startReceiveResult();
+                                                    overReceiveMessages(i, loginProfile(le), password(profile(le)), url(profile(le)), archiveDir, disableConfirmation, provider);
+                                                    IF (OVERRIDE messagesSkipped(), 0) > (OVERRIDE receiveSkippedBefore(), 0) THEN {
+                                                        IF lower(documentType(i)) == 'blradf' THEN docActSkipped() <- TRUE;
+                                                        IF currentSkipReason() AND ediFile(id(i)) THEN skipReason(ediFile(id(i))) <- currentSkipReason();
+                                                    } ELSE IF NOT processedDateTime(ediFile(id(i))) OR (OVERRIDE countReceiveResults(), 0) = (OVERRIDE receiveResultsBefore(), 0) THEN {
+                                                        docHasFailed() <- TRUE;
+                                                    }
+                                                    checkReceiveResult(i, loginProfile(le), provider);
                                                 }
-                                                checkReceiveResult(i, loginProfile(le), provider);
                                             }
                                             id(i) <- currentDocId();
                                         }

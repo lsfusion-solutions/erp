@@ -748,6 +748,14 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
             totalSigs() <- OVERRIDE (countSignatures(i) IF countSignatures(i) > 0), blradfSignatureCount(), 0;
             IF (blradfMsgReceiverID() AND blradfCustomerGLN() != blradfSupplierGLN() AND blradfMsgReceiverID() == blradfSupplierGLN())
                 OR ((NOT blradfMsgReceiverID() OR blradfCustomerGLN() == blradfSupplierGLN()) AND totalSigs() <= 1) THEN {
+                LOCAL customerLE = LegalEntity ();
+                customerLE() <- OVERRIDE legalEntityGLNeInvoice(blradfCustomerGLN()), legalEntityGLN(blradfCustomerGLN()), customer(eInvoiceDeliveryNoteNumber(blradfDeliveryNoteNumber()));
+                IF NOT useECriditNote(customerLE()) AND NOT eCreditNoteActDifNumber(blradfActDifNumber()) THEN {
+                    logToFile('edi', CONCAT ' ', provider + ' (' + login + ') Import ECreditNote ' + id(i) + ' skipped: useECriditNote disabled for customer', (OVERRIDE name(customerLE()), blradfCustomerGLN(), 'NULL'));
+                    currentSkipReason() <- STRING[200]('useECriditNote disabled for ' + (OVERRIDE blradfCustomerGLN(), 'NULL'));
+                    messagesSkipped() <- messagesSkipped() + 1;
+                    RETURN;
+                }
                 LOCAL isCancel = BOOLEAN ();
                 isCancel() <- TRUE IF blradfFunctionCode() == '1';
                 NEWSESSION NESTED LOCAL {
@@ -797,7 +805,7 @@ overReceiveMessages(INTEGER i, STRING[100] login, STRING[100] password, TEXT url
                         isTestDocument(ec) <- TRUE IF blradfTestIndicator() == '1';
                         supplier(ec) <- OVERRIDE legalEntityGLNeInvoice(blradfSupplierGLN()), legalEntityGLN(blradfSupplierGLN());
                         dataGLNSupplier(ec) <- blradfSupplierGLN();
-                        customer(ec) <- OVERRIDE legalEntityGLNeInvoice(blradfCustomerGLN()), legalEntityGLN(blradfCustomerGLN());
+                        customer(ec) <- customerLE();
                         dataGLNCustomer(ec) <- blradfCustomerGLN();
                         customerStock(ec) <- OVERRIDE customerStock(eInvoice(ec)), stockGLN(blradfCustomerStockGLN());
                         dataGLNCustomerStock(ec) <- blradfCustomerStockGLN();

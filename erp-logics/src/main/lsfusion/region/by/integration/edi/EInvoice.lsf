@@ -726,16 +726,21 @@ EXTEND FORM eInvoices
     PROPERTIES (e) READONLYIF (isReadonly() OR NOT isCompany(customer(e))) nameEDIProviderInvoice
 ;
 
+useECriditNote 'Использовать электронные акты приемки' = DATA BOOLEAN(LegalEntity);
+
 EXTEND FORM legalEntity
     PROPERTIES (eCom) READONLY taxpayerId
     PROPERTIES nameEDIProviderInvoice(l, eCom), GLNeInvoice(l) DRAW eCom
-    PROPERTIES (l) SHOWIF isCompany(l) fixEDIProviderInvoice;
+    PROPERTIES (l) SHOWIF isCompany(l) fixEDIProviderInvoice
+    PROPERTIES (l) SHOWIF (isSupplier(l) OR isCustomer(l)) useECriditNote
+;
 
 DESIGN legalEntity {
     EDI {
         NEW EInvoice {
             caption = 'Накладные';
             MOVE PROPERTY (fixEDIProviderInvoice(l));
+            MOVE PROPERTY (useECriditNote(l));
         }
     }   
 }
