@@ -343,18 +343,35 @@ discountSum 'Сумма скидки' (receiptDetail) = DATA NUMERIC[18,4] (Rece
 quantityReturned 'Возвращено' (saleDetail) = GROUP SUM quantity(ReceiptReturnDetail returnDetail) BY receiptSaleDetail(returnDetail) MATERIALIZED;
 CONSTRAINT quantityReturned(ReceiptSaleDetail detail) > quantity (detail) MESSAGE 'Количество возвратов по строке чека превышает проданное количество';
 
+// минимальная сумма строки возврата, если в строке продажи скидка превысила цену;
+// по умолчанию 0, чтобы касса не отклонила возврат отрицательной ценой
+minSumReturnOverDiscount 'Минимальная сумма строки возврата при скидке больше цены' = DATA NUMERIC[18,4] ();
+
+EXTEND FORM options
+    PROPERTIES() minSumReturnOverDiscount
+;
+
+DESIGN options {
+    zReport {
+        MOVE PROPERTY(minSumReturnOverDiscount());
+    }
+}
+
 // строка продажи с неотрицательными ценой и количеством, по которой скидка превысила цену (сумма строки отрицательная);
 // строки с отрицательной ценой или количеством (если они разрешены настройками) под условие не попадают
 overDiscountReceiptSaleDetail (ReceiptSaleDetail d) = priceSum(d) >= 0.0 AND quantity(d) > 0.0 AND sum(d) < 0.0;
 
-// по строке продажи, где скидка превысила цену, возвращаем не меньше 0,01 за единицу
-overSum (ReceiptReturnDetail d) = IF overDiscountReceiptSaleDetail(receiptSaleDetail(d)) THEN
-        round(quantity(d) * 0.01, roundCondition(departmentStore (d)))
-    ELSE
-        round(
+// сумма строки возврата пропорционально сумме строки продажи
+proportionalSumReturn (ReceiptReturnDetail d) = round(
         (quantity(d) * sum(receiptSaleDetail(d)) / 
         (quantity(receiptSaleDetail(d)) IF quantity(receiptSaleDetail(d))!=0)), 
     roundCondition(departmentStore (d)));
+
+// по строке продажи, где скидка превысила цену, сумма возврата не меньше minSumReturnOverDiscount
+overSum (ReceiptReturnDetail d) = IF overDiscountReceiptSaleDetail(receiptSaleDetail(d)) THEN
+        max(proportionalSumReturn(d), (OVERRIDE minSumReturnOverDiscount(), 0.0))
+    ELSE
+        proportionalSumReturn(d);
 
 priceSum 'Сумма без скидки' = round(
         quantity(ReceiptReturnDetail d) * price(d),
