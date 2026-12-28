@@ -57,7 +57,7 @@ cancel 'Запросить отмену проведения' (WayBillAct wa) {
 
 EXTEND FORM wayBills
     PROPERTIES(a) READONLY commentsRequestRepealWBOutDoc PANEL
-    PROPERTIES(a) cancel SHOWIF accepted(w) AND own(consignee(w)) AND NOT notRejected(requestRepealWBOutDoc(a)) TOOLBAR
+    PROPERTIES(a) cancel SHOWIF (accepted(w) OR canceled(w)) AND a = wayBillAct(w) AND own(consignee(w)) AND NOT (notRejected(requestRepealWBOutDoc(a)) AND hasRRWB(a)) TOOLBAR
 ;
 
 DESIGN wayBills {
@@ -124,4 +124,4 @@ EXTEND FORM wayBills
         FILTER 'Запрос на отмену проведения' status(w) = WayBillStatus.requestRepeal
 ;
 
-status (WayBill w) += WHEN accepted(w) AND hasRRWB(wayBillAct(w)) THEN WayBillStatus.requestRepeal;
+status (WayBill w) += WHEN (accepted(w) OR canceled(w)) AND hasRRWB(wayBillAct(w)) THEN WayBillStatus.requestRepeal;

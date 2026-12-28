@@ -18,10 +18,15 @@ process (Ticket t) + {
         FOR WayBill b = wayBill(regId(t)) DO {
             wayBill(inDoc(t)) <- b;
             IF operationName(t) = 'UnConfirm' AND operationResult(t) = 'Accepted' THEN {
-                IF outDoc(inDoc(t)) THEN
+                IF outDoc(inDoc(t)) THEN {
                     accepted(b) <- NULL;
-                ELSE
+                    // UnConfirm по самой ТТН — её отзыв отправителем или отказ получателя, отмену не снимаем; по акту или запросу — подтверждена отмена проведения
+                    IF NOT outDoc(inDoc(t)) IS WayBillOutDoc THEN {
+                        canceled(b) <- NULL;
+                    }
+                } ELSE {
                     canceled(b) <- TRUE;
+                }
             }
             IF operationName(t) = 'Confirm' AND operationResult(t) = 'Accepted' AND docType(t) = 'WAYBILL'THEN 
                 accepted(b) <- TRUE;

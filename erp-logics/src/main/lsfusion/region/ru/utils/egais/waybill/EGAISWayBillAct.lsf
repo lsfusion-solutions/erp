@@ -12,7 +12,7 @@ wayBill 'Накладная' = DATA WayBill (WayBillAct) NONULL INDEXED;
 wayBillAct = GROUP LAST WayBillAct a ORDER a WHERE NOT canceled(a) BY wayBill(a);
 countWayBillActs 'Акты приемки' (WayBill w) = GROUP SUM 1 IF wayBill(WayBillAct a) = w MATERIALIZED;
 
-WHEN DROPPED(accepted(WayBill b)) AND WayBillAct a = wayBillAct(b) DO
+WHEN (DROPPED(accepted(WayBill b)) OR DROPPED(canceled(b))) AND WayBillAct a = wayBillAct(b) DO
     canceled(a) <- TRUE;
 
 differences 'Есть расхождения' = DATA BOOLEAN (WayBillAct);
