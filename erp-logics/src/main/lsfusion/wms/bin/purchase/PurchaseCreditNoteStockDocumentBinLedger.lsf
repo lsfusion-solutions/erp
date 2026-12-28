@@ -5,9 +5,15 @@ REQUIRE PurchaseCreditNoteBinLedger, PurchaseShipmentStockDocumentBinLedger, Sto
 
 NAMESPACE Purchase;
 
-sum[BinLedger] (CreditNoteBinLedger ledger) += sum(creditNoteDetail(ledger));
+sum[BinLedger] (CreditNoteBinLedger ledger) += shipmentSum(creditNoteDetail(ledger));
 
-@defineStockDocumentBinLedger (out, creditNote, 'Акт расхождения (расход)', customerStock, outDepartment);
+@defineStockDocumentBinLedgerAggregation (out, creditNote, 'Акт расхождения (расход)', outDepartment);
+@implementStockDocumentBinLedger(out, creditNote, customerStock);
+
+sumItem[OutStockDocumentBinLedger] (OutSDCreditNoteBinLedger ledger) +=
+    NUMERIC[18,4](GROUP SUM shipmentSum(CreditNoteDetail d) IF isItem(sku(d)) AND creditNote(d) == creditNote(ledger) AND outDepartment(d) == department(ledger));
+sumContainer[OutStockDocumentBinLedger] (OutSDCreditNoteBinLedger ledger) +=
+    NUMERIC[18,4](GROUP SUM shipmentSum(CreditNoteDetail d) IF isContainer(sku(d)) AND creditNote(d) == creditNote(ledger) AND outDepartment(d) == department(ledger));
 
 legalEntity[StockDocumentBinLedger] (OutSDCreditNoteBinLedger ledger) += supplier(creditNote(ledger));
 legalEntityStock[StockDocumentBinLedger] (OutSDCreditNoteBinLedger ledger) += supplierStock(creditNote(ledger));
