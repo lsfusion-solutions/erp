@@ -161,14 +161,18 @@ notUseIssuanceExecuted 'Не использовать справочник со�
 dataIssuanceExecuted = DATA Employee(Acceptance);
 overIssuanceExecuted (acceptance) = DATA Employee(Acceptance);
 issuanceExecuted (acceptance) = ABSTRACT Employee(Acceptance);
+dataPositionIssuanceExecuted = DATA STRING[100] (Acceptance);
+dataNameIssuanceExecuted = DATA STRING[100] (Acceptance);
 positionIssuanceExecuted 'Отпуск произвел, должность' (Acceptance acceptance) = 
-    OVERRIDE namePosition(dataIssuanceExecuted(acceptance)),
-             namePosition(issuanceExecuted(acceptance)),
-             namePosition(overIssuanceExecuted(acceptance)) IN issuanceAcceptance CHARWIDTH 20;             
+    OVERRIDE (OVERRIDE namePosition(dataIssuanceExecuted(acceptance)),
+                       namePosition(issuanceExecuted(acceptance)),
+                       namePosition(overIssuanceExecuted(acceptance))) IF NOT notUseIssuanceExecuted(acceptance),
+             dataPositionIssuanceExecuted(acceptance) IN issuanceAcceptance CHARWIDTH 20;             
 nameIssuanceExecuted 'Отпуск произвел, ФИО' (Acceptance acceptance) = 
-    OVERRIDE firstShortName(dataIssuanceExecuted(acceptance)),
-             firstShortName(issuanceExecuted(acceptance)),
-             firstShortName(overIssuanceExecuted(acceptance)) IN issuanceAcceptance CHARWIDTH 20; 
+    OVERRIDE (OVERRIDE firstShortName(dataIssuanceExecuted(acceptance)),
+                       firstShortName(issuanceExecuted(acceptance)),
+                       firstShortName(overIssuanceExecuted(acceptance))) IF NOT notUseIssuanceExecuted(acceptance),
+             dataNameIssuanceExecuted(acceptance) IN issuanceAcceptance CHARWIDTH 20; 
 overChangeIssuanceExecuted ABSTRACT (Acceptance);
 
 customSelectIssuanceExecuted = ABSTRACT BOOLEAN (Acceptance);
@@ -395,27 +399,40 @@ in 'Является членом комиссии' (Acceptance acceptance, Empl
 opinionCommittee 'Заключение комиссии' = ABSTRACT TEXT (Acceptance);
 decisionChief 'Решение руководителя' = ABSTRACT TEXT (Acceptance);
 
-changeIssuanceExecuted(Acceptance acceptance) {    
-    IF notUseIssuanceExecuted(acceptance) THEN {
-        INPUT s = nameIssuanceExecuted(acceptance) DO {
-            nameIssuanceExecuted(acceptance) <- s;
-        } 
-        INPUT s = positionIssuanceExecuted(acceptance) DO {
-            positionIssuanceExecuted(acceptance) <- s;
-        } 
-                
-    } ELSE 
-        IF customSelectIssuanceExecuted(acceptance) THEN {
-            overSelectIssuanceExecuted(acceptance);
-        } ELSE {
-            DIALOG dialogEmployeesAcceptance OBJECTS e = issuanceExecuted(acceptance) INPUT NULL DO {
-                issuanceExecuted(acceptance) <- e;
-                IF NOT issuanceExecuted(acceptance) THEN {
-                    overIssuanceExecuted(acceptance) <- e;
-                }
-            }               
-        }        
+changeIssuanceExecuted(Acceptance acceptance) {
+    IF customSelectIssuanceExecuted(acceptance) THEN {
+        overSelectIssuanceExecuted(acceptance);
+    } ELSE {
+        DIALOG dialogEmployeesAcceptance OBJECTS e = issuanceExecuted(acceptance) INPUT NULL DO {
+            issuanceExecuted(acceptance) <- e;
+            IF NOT issuanceExecuted(acceptance) THEN {
+                overIssuanceExecuted(acceptance) <- e;
+            }
+        }
+    }
     overChangeIssuanceExecuted(acceptance);
+}
+
+changeNameIssuanceExecuted(Acceptance acceptance) {
+    IF notUseIssuanceExecuted(acceptance) THEN {
+        INPUT s = dataNameIssuanceExecuted(acceptance) DO {
+            dataNameIssuanceExecuted(acceptance) <- s;
+            overChangeIssuanceExecuted(acceptance);
+        }
+    } ELSE {
+        changeIssuanceExecuted(acceptance);
+    }
+}
+
+changePositionIssuanceExecuted(Acceptance acceptance) {
+    IF notUseIssuanceExecuted(acceptance) THEN {
+        INPUT s = dataPositionIssuanceExecuted(acceptance) DO {
+            dataPositionIssuanceExecuted(acceptance) <- s;
+            overChangeIssuanceExecuted(acceptance);
+        }
+    } ELSE {
+        changeIssuanceExecuted(acceptance);
+    }
 }
 
 changeNameForwarder(Acceptance acceptance) {     
@@ -734,8 +751,8 @@ FORM acceptance 'Атрибуты приемки'
     PROPERTIES(c)  number, series SHOWIF toShowSeries(c), date, 
                    addressSupplier READONLY, addressCustomer READONLY, fullNameSupplier READONLY, fullNameCustomer READONLY, 
                    notUseDialogForwarder,
-                   nameIssuanceExecuted ON CHANGE changeIssuanceExecuted(c),
-                   positionIssuanceExecuted ON CHANGE changeIssuanceExecuted(c), 
+                   nameIssuanceExecuted ON CHANGE changeNameIssuanceExecuted(c),
+                   positionIssuanceExecuted ON CHANGE changePositionIssuanceExecuted(c), 
                    nameForwarder ON CHANGE changeNameForwarder(c),
                    positionForwarder ON CHANGE changePositionForwarder(c),                   
                    notUseDialogGoodsAccepted,

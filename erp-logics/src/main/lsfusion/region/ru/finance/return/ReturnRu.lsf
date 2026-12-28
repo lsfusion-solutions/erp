@@ -127,14 +127,18 @@ notUseIssuanceExecuted 'Не использовать справочник со�
 dataIssuanceExecuted = DATA Employee(Return);
 overIssuanceExecuted  = DATA Employee(Return);
 issuanceExecuted = ABSTRACT Employee(Return);
+dataPositionIssuanceExecuted = DATA STRING[100] (Return);
+dataNameIssuanceExecuted = DATA STRING[100] (Return);
 positionIssuanceExecuted 'Отпуск произвел, должность' (Return return) = 
-    OVERRIDE namePosition(dataIssuanceExecuted(return)),
-             namePosition(issuanceExecuted(return)),
-             namePosition(overIssuanceExecuted(return)) IN issuanceAcceptance CHARWIDTH 20;             
+    OVERRIDE (OVERRIDE namePosition(dataIssuanceExecuted(return)),
+                       namePosition(issuanceExecuted(return)),
+                       namePosition(overIssuanceExecuted(return))) IF NOT notUseIssuanceExecuted(return),
+             dataPositionIssuanceExecuted(return) IN issuanceAcceptance CHARWIDTH 20;             
 nameIssuanceExecuted 'Отпуск произвел, ФИО' (Return return) = 
-    OVERRIDE firstShortName(dataIssuanceExecuted(return)),
-             firstShortName(issuanceExecuted(return)),
-             firstShortName(overIssuanceExecuted(return)) IN issuanceAcceptance CHARWIDTH 20; 
+    OVERRIDE (OVERRIDE firstShortName(dataIssuanceExecuted(return)),
+                       firstShortName(issuanceExecuted(return)),
+                       firstShortName(overIssuanceExecuted(return))) IF NOT notUseIssuanceExecuted(return),
+             dataNameIssuanceExecuted(return) IN issuanceAcceptance CHARWIDTH 20; 
 overChangeIssuanceExecuted ABSTRACT (Return);
 
 customSelectIssuanceExecuted = ABSTRACT BOOLEAN (Return);
@@ -251,27 +255,40 @@ sumInvoice 'Сумма с НДС' (ReturnDetail d) = dataSumInvoice(d);
 
 banPrint 'Запрет печати' = ABSTRACT CASE BOOLEAN (Return);
 
-changeIssuanceExecuted(Return return) {    
-    IF notUseIssuanceExecuted(return) THEN {
-        INPUT s = nameIssuanceExecuted(return) DO {
-            nameIssuanceExecuted(return) <- s;
-        } 
-        INPUT s = positionIssuanceExecuted(return) DO {
-            positionIssuanceExecuted(return) <- s;
-        } 
-                
-    } ELSE 
-        IF customSelectIssuanceExecuted(return) THEN {
-            overSelectIssuanceExecuted(return);
-        } ELSE {
-            DIALOG dialogEmployeesAcceptance OBJECTS e = issuanceExecuted(return) INPUT NULL DO {
-                issuanceExecuted(return) <- e;
-                IF NOT issuanceExecuted(return) THEN {
-                    overIssuanceExecuted(return) <- e;
-                }
-            }               
-        }        
+changeIssuanceExecuted(Return return) {
+    IF customSelectIssuanceExecuted(return) THEN {
+        overSelectIssuanceExecuted(return);
+    } ELSE {
+        DIALOG dialogEmployeesAcceptance OBJECTS e = issuanceExecuted(return) INPUT NULL DO {
+            issuanceExecuted(return) <- e;
+            IF NOT issuanceExecuted(return) THEN {
+                overIssuanceExecuted(return) <- e;
+            }
+        }
+    }
     overChangeIssuanceExecuted(return);
+}
+
+changeNameIssuanceExecuted(Return return) {
+    IF notUseIssuanceExecuted(return) THEN {
+        INPUT s = dataNameIssuanceExecuted(return) DO {
+            dataNameIssuanceExecuted(return) <- s;
+            overChangeIssuanceExecuted(return);
+        }
+    } ELSE {
+        changeIssuanceExecuted(return);
+    }
+}
+
+changePositionIssuanceExecuted(Return return) {
+    IF notUseIssuanceExecuted(return) THEN {
+        INPUT s = dataPositionIssuanceExecuted(return) DO {
+            dataPositionIssuanceExecuted(return) <- s;
+            overChangeIssuanceExecuted(return);
+        }
+    } ELSE {
+        changeIssuanceExecuted(return);
+    }
 }
 
 changeNameForwarder(Return return) {     
@@ -354,8 +371,8 @@ FORM return 'Атрибуты возврата'
     PROPERTIES(r)  number, series SHOWIF toShowSeries(r), date, 
                    addressSupplier READONLY, addressCustomer READONLY, fullNameSupplier READONLY, fullNameCustomer READONLY, 
                    notUseDialogForwarder,
-                   nameIssuanceExecuted ON CHANGE changeIssuanceExecuted(r),
-                   positionIssuanceExecuted ON CHANGE changeIssuanceExecuted(r), 
+                   nameIssuanceExecuted ON CHANGE changeNameIssuanceExecuted(r),
+                   positionIssuanceExecuted ON CHANGE changePositionIssuanceExecuted(r), 
                    nameForwarder ON CHANGE changeNameForwarder(r),
                    positionForwarder ON CHANGE changePositionForwarder(r),                   
                    notUseDialogGoodsReturn,
