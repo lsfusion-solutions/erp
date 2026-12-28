@@ -6,11 +6,12 @@ NAMESPACE Scheduler;
 
 notifyEmail 'Email для уведомлений' = DATA STRING () PREREAD;
 sendNotifyFile 'Отправлять файл с ошибками' = DATA BOOLEAN () PREREAD;
+sendAllMessagesNotifyFile 'Отправлять все сообщения по свойству при ошибке' = DATA BOOLEAN () PREREAD;
 
 notifyFailure 'Уведомлять об ошибке' = DATA BOOLEAN (ScheduledTask);
 
 EXTEND FORM scheduledTask
-    PROPERTIES() notifyEmail, sendNotifyFile
+    PROPERTIES() notifyEmail, sendNotifyFile, sendAllMessagesNotifyFile
     
     PROPERTIES(t) notifyFailure
 ;
@@ -18,7 +19,11 @@ EXTEND FORM scheduledTask
 DESIGN scheduledTask {
     settingsContainer {
         MOVE PROPERTY(notifyEmail());
-        MOVE PROPERTY(sendNotifyFile());
+        NEW notifyFile {
+            horizontal = TRUE;
+            MOVE PROPERTY(sendNotifyFile());
+            MOVE PROPERTY(sendAllMessagesNotifyFile());
+        }
     }
 }
 
@@ -28,12 +33,13 @@ WHEN SET(isFailed(ScheduledTaskLog l)) AND notifyFailure(scheduledTask(l)) AND n
         TO notifyEmail();
 }
 
+// можно увеличивать schedulerLogFlushInterval, чтобы в файл попадало больше записей про ошибки
 FORM listFailure
     OBJECTS sl = ScheduledTaskLog
-    OBJECTS tlg = ScheduledClientTaskLog
-    PROPERTIES name 'Задание' = name(scheduledTask(sl))
+    PROPERTIES name 'Задание' = name(scheduledTask(sl)), property(sl)
+    OBJECTS tlg = ScheduledClientTaskLog SUBREPORT
     PROPERTIES (tlg) message, date
-    FILTERS scheduledTaskLog(tlg) = sl, failed(tlg)
+    FILTERS scheduledTaskLog(tlg) = sl, failed(tlg) OR sendAllMessagesNotifyFile()
 ;
 
 WHEN SET(isFailed(ScheduledTaskLog l)) AND notifyFailure(scheduledTask(l)) AND notifyEmail() AND sendNotifyFile() DO {
