@@ -361,15 +361,19 @@ DESIGN options {
 // строки с отрицательной ценой или количеством (если они разрешены настройками) под условие не попадают
 overDiscountReceiptSaleDetail (ReceiptSaleDetail d) = priceSum(d) >= 0.0 AND quantity(d) > 0.0 AND sum(d) < 0.0;
 
+// строка возврата по строке продажи, где скидка превысила цену, с положительным количеством: сумма по прежней формуле была бы отрицательной;
+// пока количество не заполнено или равно нулю, строка считается как раньше
+overDiscountReceiptReturnDetail (ReceiptReturnDetail d) = overDiscountReceiptSaleDetail(receiptSaleDetail(d)) AND quantity(d) > 0.0;
+
 // сумма строки возврата пропорционально сумме строки продажи
 proportionalSumReturn (ReceiptReturnDetail d) = round(
         (quantity(d) * sum(receiptSaleDetail(d)) / 
         (quantity(receiptSaleDetail(d)) IF quantity(receiptSaleDetail(d))!=0)), 
     roundCondition(departmentStore (d)));
 
-// по строке продажи, где скидка превысила цену, сумма возврата не меньше minSumReturnOverDiscount
-overSum (ReceiptReturnDetail d) = IF overDiscountReceiptSaleDetail(receiptSaleDetail(d)) THEN
-        max(proportionalSumReturn(d), (OVERRIDE minSumReturnOverDiscount(), 0.0))
+// по строке, где скидка превысила цену, вместо отрицательной суммы берём minSumReturnOverDiscount
+overSum (ReceiptReturnDetail d) = IF overDiscountReceiptReturnDetail(d) THEN
+        (OVERRIDE minSumReturnOverDiscount(), 0.0)
     ELSE
         proportionalSumReturn(d);
 
@@ -387,7 +391,7 @@ sum (ReceiptReturnDetail detail) <- IF receiptSaleDetail(detail)
 
 // по строке продажи, где скидка превысила цену, скидка возврата равна цене минус сумма, чтобы цена за вычетом скидки не была отрицательной
 discountSum (ReceiptReturnDetail detail) <- IF receiptSaleDetail(detail) THEN
-                                                (IF overDiscountReceiptSaleDetail(receiptSaleDetail(detail)) THEN priceSum(detail) (-) sum(detail) ELSE round(quantity(detail) * discountSum(receiptSaleDetail(detail)) / quantity(receiptSaleDetail(detail)),
+                                                (IF overDiscountReceiptReturnDetail(detail) THEN priceSum(detail) (-) sum(detail) ELSE round(quantity(detail) * discountSum(receiptSaleDetail(detail)) / quantity(receiptSaleDetail(detail)),
                                                     roundDiscountCondition(departmentStore(receiptSaleDetail(detail)))))
                                            ELSE
                                                 quantity(detail) * price(detail) - sum(detail)
