@@ -1,94 +1,36 @@
 # Redmine (support.luxsoft.by)
 
-> Вынесено из [AGENTS.md](../AGENTS.md). Читать **только по необходимости** —
-> когда задача действительно требует работы с Redmine (чтение задачи,
-> поиск, скачивание вложений, комментарий, перевод статуса).
+> Вынесено из [AGENTS.md](../AGENTS.md). Читать **только по необходимости** — до первого обращения к Redmine в сессии.
 
-База: `http://support.luxsoft.by` — внутренний Redmine, протокол **HTTP** (не HTTPS).
+База: `http://support.luxsoft.by` (протокол **HTTP**, внутренний хост — `WebFetch` извне не работает). Ключ из переменной окружения `REDMINE_API_KEY` передавать заголовком `X-Redmine-API-Key` (не через `key=...` в URL; ключ не логировать, не печатать в чат и не сохранять в файлы репозитория). Если в окружении подключён read-only MCP-инструмент `redmine_issue`, для чтения задачи предпочитать его.
 
-API-ключ берётся из пользовательской переменной окружения `REDMINE_API_KEY`.
-Передавать через заголовок `X-Redmine-API-Key`, а не через query-параметр `key=...`
-(чтобы не уходил в логи прокси/историю).
-
-## Чтение задачи
+## Чтение, поиск и вложения (Bash)
 
 ```bash
-curl -sS \
-  -H "X-Redmine-API-Key: $REDMINE_API_KEY" \
+# Задача (journals — комментарии/история, attachments — вложения с content_url, relations, children)
+curl -sS -H "X-Redmine-API-Key: $REDMINE_API_KEY" \
   "http://support.luxsoft.by/issues/<ID>.json?include=journals,attachments,relations,children"
-```
 
-`include`-параметры:
-
-| Значение | Что добавляет |
-|---|---|
-| `journals` | комментарии и историю изменений атрибутов |
-| `attachments` | список вложений (с `content_url` для скачивания) |
-| `relations` | связанные задачи (blocked/blocks/duplicates/...) |
-| `children` | подзадачи (с их `subject` и `tracker`) |
-
-### Полезные поля ответа
-
-- `issue.subject`, `issue.description` — заголовок и описание.
-- `issue.project.name`, `issue.tracker.name`, `issue.status.name`, `issue.priority.name`.
-- `issue.author.name`, `issue.assigned_to.name` (может отсутствовать).
-- `issue.parent.id` — родительская задача (читать рекурсивно при необходимости).
-- `issue.journals[].notes` — текст комментария; `issue.journals[].details[]` — изменения атрибутов (description, status_id, assigned_to_id и т.п.).
-- `issue.custom_fields[]` — пользовательские поля проекта.
-
-## Поиск и фильтры
-
-```bash
-# Все задачи проекта в статусе "Новая"
+# Поиск с пагинацией (limit <= 100, offset)
 curl -sS -H "X-Redmine-API-Key: $REDMINE_API_KEY" \
   "http://support.luxsoft.by/issues.json?project_id=<slug>&status_id=1&limit=100"
-```
 
-Пагинация: `limit` (макс. 100) + `offset`.
-
-## Скачать вложение
-
-```bash
+# Скачивание вложения
 curl -sS -H "X-Redmine-API-Key: $REDMINE_API_KEY" \
-  "http://support.luxsoft.by/attachments/download/<attachment_id>/<filename>" \
-  -o <filename>
+  "http://support.luxsoft.by/attachments/download/<attachment_id>/<filename>" -o <filename>
 ```
 
-## Завершение задачи: комментарий + перевод в «Решена»
+Ключевые поля `issue`: `subject`, `description`, `project.name`, `tracker.name`, `status.name`, `priority.name`, `author.name`, `assigned_to.name`, `parent.id`, `journals[].notes` / `details[]`, `custom_fields[]`.
 
-После того как изменения закоммичены и в задачу добавлен комментарий с
-кратким описанием для клиента (без технических подробностей — в том
-числе идентификаторов и других имён элементов; ревизию указывать тоже
-не нужно; только видимые пользователю заголовки), **сразу же предложить
-пользователю** также перевести задачу в статус **«Решена»**
-(`status_id=3`).
+**В Windows PowerShell 5.1:** вызывать `curl.exe` (не алиас `curl`), переменную читать как `$env:REDMINE_API_KEY`, без `\`-переносов строк; любое JSON-тело `PUT`/`POST` (включая голую смену статуса — оговорка про inline `-d` в [REDMINE-PAYLOAD.md](REDMINE-PAYLOAD.md) относится только к Bash) передавать **только через UTF-8 файл**, а аргумент `@файл` в `--data-binary` всегда брать в кавычки (`"@payload.json"`, `"@<file>"` при загрузке вложения): inline `-d '{"issue":...}'` в PowerShell 5.1 теряет внутренние двойные кавычки, а `@` без кавычек разбирается как splatting.
 
-Принятая в команде конвенция: разработчик переводит в `Решена` сразу
-после готовности изменений (изменения в svn + комментарий); клиент далее сам закрывает задачу или возвращает в работу.
+## Завершение задачи: комментарий + статус «Решена» (`status_id=3`)
 
-Перевод статуса:
+После того как изменения закоммичены **и в задачу добавлен комментарий** с кратким описанием для клиента (без имён свойств/модулей и номеров ревизий — только видимые пользователю элементы), **сразу предложить** перевести задачу в **«Решена»** (`status_id=3`, список статусов — `GET /issue_statuses.json`; клиент далее сам закрывает или возвращает задачу).
 
 ```bash
-curl -sS -X PUT \
-  -H "X-Redmine-API-Key: $REDMINE_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"issue":{"status_id":3}}' \
-  "http://support.luxsoft.by/issues/<ID>.json"
+curl -sS -X PUT -H "X-Redmine-API-Key: $REDMINE_API_KEY" -H "Content-Type: application/json" \
+  -d '{"issue":{"status_id":3}}' "http://support.luxsoft.by/issues/<ID>.json"
 ```
 
-Полный список статусов (`id` ↔ `name`) — `GET /issue_statuses.json`.
-
-## Комментарий с вложением / JSON с кириллицей
-
-Отправка payload с прикреплённым файлом, а также JSON с кириллицей или
-переводами строк в `notes`/`description`/`custom_fields` (inline
-`-d '{...}'` тут ломается → `HTTP 500`) описана в отдельном файле —
-[REDMINE-PAYLOAD.md](REDMINE-PAYLOAD.md). Читать его **только по
-необходимости**, когда нужно вместе с комментарием передать файл или
-payload с кириллицей.
-
-## Ограничения
-
-- `WebFetch` на этот хост не работает (внутренний — `ECONNREFUSED` извне корпсети).
-  Использовать `curl` через Bash с `$REDMINE_API_KEY`.
-- API-ключ не логировать, не печатать в чат, не сохранять в файлы репозитория.
+Отправка комментария с кириллицей / переводами строк и вложениями (в т.ч. комментарий + `status_id: 3` одним `PUT` через `payload.json` — когда пользователь уже согласился на перевод) — в [REDMINE-PAYLOAD.md](REDMINE-PAYLOAD.md).
