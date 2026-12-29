@@ -46,6 +46,8 @@ statusError (Document d) = status(d) = 'CHECKED_NOT_OK' OR status(d) = 'PARSE_ER
 statusWait (Document d) = status(d) = 'WAIT_ACCEPTANCE';
 
 stopCreate = DATA LOCAL BOOLEAN ();
+// подавление поштучных сообщений при пакетной отправке документов
+silentCreate = DATA LOCAL NESTED BOOLEAN ();
 export ABSTRACT (Document);
 
 toCreate = ABSTRACT BOOLEAN (Document) MATERIALIZED;
@@ -58,7 +60,9 @@ handleException (Document o, FILE exception) {
     
     logToFile('gismt', exception);
     fileToString(exception);
-    MESSAGE CONCAT ' ', 'Ошибка при обращении к ГИС МТ', messageCaughtException(), resultString();
+    IF NOT silentCreate() THEN {
+        MESSAGE CONCAT ' ', 'Ошибка при обращении к ГИС МТ', messageCaughtException(), resultString();
+    }
 
     NEWSESSION NESTED (messageCaughtException, resultString) {
         exception(o) <- CONCAT ', ', messageCaughtException(), resultString();
@@ -104,7 +108,9 @@ create 'Отправить в ГИС МТ' (Document d) {
         dateTimeCreated(d) <- currentDateTime();
         APPLY;
         
-        MESSAGE 'Документ успешно отослан. Присвоен код : ' + id(d);
+        IF NOT silentCreate() THEN {
+            MESSAGE 'Документ успешно отослан. Присвоен код : ' + id(d);
+        }
     }
 }
 
