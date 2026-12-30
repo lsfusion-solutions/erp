@@ -16,17 +16,20 @@ in (Invoice i, EInvoice ei) = GROUP SUM 1 IF invoice(EInvoice e) == i AND (level
 
 skipCreatePurchaseInvoice(EInvoice ei) += TRUE IF (overReplaceNumber(ei) AND (GROUP SUM 1 IF in(Invoice i, ei)));
 
+hasShipmentQuantity (InvoiceDetail d) = showCreateShipment(invoice(d)) AND isStockSku(d) AND NOT skipCreateShipment(d) AND NOT isCharge(sku(d));
+replaceQuantity (InvoiceDetail d) = IF hasShipmentQuantity(d) THEN shipmentQuantity(d) ELSE quantity(d);
+
 noticeMessage (InvoiceDetail d) = CONCAT ' ', 'строка ' + index(d), 'товар ' + (OVERRIDE GTIN(sku(d)), idBarcodeSku(d), idEInvoiceDetail(d)),
     (CASE WHEN d IS InvoiceDetail AND NOT sku(d) THEN 'неизвестный товар'
-          WHEN shipmentQuantity(d) > quantity(d) THEN CONCAT ' ', 'избыток', trim(toChar(shipmentQuantity(d) (-) quantity(d),'FM999990.99999')), shortNameUOMSku(d)
-          WHEN shipmentQuantity(d) < quantity(d) OR NOT shipmentQuantity(d) THEN CONCAT ' ', 'недостача', trim(toChar(quantity(d) (-) shipmentQuantity(d),'FM999990.99999')), shortNameUOMSku(d)
+          WHEN hasShipmentQuantity(d) AND shipmentQuantity(d) > quantity(d) THEN CONCAT ' ', 'избыток', trim(toChar(shipmentQuantity(d) (-) quantity(d),'FM999990.99999')), shortNameUOMSku(d)
+          WHEN hasShipmentQuantity(d) AND (shipmentQuantity(d) < quantity(d) OR NOT shipmentQuantity(d)) THEN CONCAT ' ', 'недостача', trim(toChar(quantity(d) (-) shipmentQuantity(d),'FM999990.99999')), shortNameUOMSku(d)
     );
 
 overNoticeMessage = DATA LOCAL NESTED TEXT ();
 
 fillNoticeMessage(EInvoice ei) + {
-    FOR Purchase.Invoice i == (OVERRIDE invoice(ei), invoice(eInvoiceDeliveryNoteNumber(overReplaceNumber(ei)))) AND i IS Purchase.Invoice DO
-        noticeMessage() <- OVERRIDE overNoticeMessage(), (GROUP CONCAT noticeMessage(InvoiceDetail d) IF invoice(d) == i AND NOT (quantity(d) == shipmentQuantity(d) AND sku(d)), '; ' ORDER index(d), d);
+    FOR Purchase.Invoice i == (OVERRIDE invoice(ei), invoice(eInvoiceDeliveryNoteNumber(overReplaceNumber(ei))), (GROUP LAST Purchase.Invoice ii IF ii IS Purchase.Invoice AND level(ei, eInvoiceAll(ii)) ORDER dateTime(ii), ii)) AND i IS Purchase.Invoice DO
+        noticeMessage() <- OVERRIDE overNoticeMessage(), (GROUP CONCAT noticeMessage(InvoiceDetail d) IF invoice(d) == i AND NOT (sku(d) AND (NOT hasShipmentQuantity(d) OR quantity(d) == shipmentQuantity(d))), '; ' ORDER index(d), d);
 }
 
 quantityInvoice 'Кол-во поставлено в накладной' = DATA LOCAL NUMERIC[16,5] (Invoice, Sku, NUMERIC[16,4]);
@@ -70,7 +73,7 @@ confirmReplace 'Подтвердить замену' (Purchase.Invoice i, EInvoi
     }
 
     IF NOT skipCheckConfirmReplace() THEN {
-        quantityInvoice(i, Sku s, NUMERIC[16,4] p) <- GROUP SUM shipmentQuantity(InvoiceDetail d) IF invoice(d) == i AND sku(d) == s AND overPrice(d) == p;
+        quantityInvoice(i, Sku s, NUMERIC[16,4] p) <- GROUP SUM replaceQuantity(InvoiceDetail d) IF invoice(d) == i AND sku(d) == s AND overPrice(d) == p;
         quantityReplace(i, Sku s, NUMERIC[16,4] p) <- GROUP SUM quantityDespatched(EInvoiceDetail ed) IF eInvoice(ed) == ei AND sku(ed) == s AND lineItemPrice(ed) == p;
         overNoticeMessage() <- CONCAT '; ', noticeMessageReplace(i), noticeMessageReplace(ei);
     }
@@ -101,12 +104,14 @@ confirmReplace 'Подтвердить замену' (Purchase.Invoice i, EInvoi
         DELETE Purchase.UserInvoiceDetail d WHERE invoice(d) = i AND NOT eInvoice(eInvoiceDetail(d)) == ei;
 
         APPLY;
-        IF NOT exportedBlrapnCustomer(ei) THEN
-            signAndSendBlrapnCustomerEDI(ei);
-        IF exportedBlrapnCustomer(ei) AND NOT imported2551Customer(ei) AND NOT skipCheck2551(ei) THEN
-            MESSAGE 'Замена подтверждена. Накладную ' + deliveryNoteNumber(ei) + ' можно будет подписать после получения подтверждения о получении извещения (2551)';
-        ELSE
-            signAndSendCustomerEDI(i);
+        IF NOT canceled() THEN {
+            IF NOT exportedBlrapnCustomer(ei) THEN
+                signAndSendBlrapnCustomerEDI(ei);
+            IF exportedBlrapnCustomer(ei) AND NOT imported2551Customer(ei) AND NOT skipCheck2551(ei) THEN
+                MESSAGE 'Замена подтверждена. Накладную ' + deliveryNoteNumber(ei) + ' можно будет подписать после получения подтверждения о получении извещения (2551)';
+            ELSE
+                signAndSendCustomerEDI(i);
+        }
     }
 }
 
