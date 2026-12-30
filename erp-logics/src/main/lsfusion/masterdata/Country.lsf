@@ -158,6 +158,24 @@ fillDaysOff 'Заполнить выходные дни' (Country country, YEAR 
     }
 }
 
+// для планировщика
+fillDaysOff 'Заполнить выходные дни' () {
+    FOR Country c = defaultCountry()
+        AND INTEGER y = extractYear(currentDate())
+        AND NOT (GROUP SUM 1 IF isDayOff(c, DATE d) AND extractYear(d) = y)
+        DO {
+        fillDaysOff(c, YEAR(y));
+    }
+
+    FOR Country c = defaultCountry()
+        AND INTEGER y = extractYear(currentDate()) + 1
+        AND extractMonthNumber(currentDate()) >= 11
+        AND NOT (GROUP SUM 1 IF isDayOff(c, DATE d) AND extractYear(d) = y)
+        DO {
+        fillDaysOff(c, YEAR(y));
+    }
+}
+
 FORM daysOffForm 'Выходные дни' // logics.days.off
     OBJECTS country 'Страна' = Country, year 'Год' = YEAR PANEL, day 'День' = DATE
     PROPERTIES VALUE(year), fillDaysOff(country, year), addDayOff(country)

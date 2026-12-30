@@ -1,6 +1,6 @@
 MODULE CountryDefault;
 
-REQUIRE Country, CurrencyDefault;
+REQUIRE Country, CurrencyDefault, Scheduler;
 
 NAMESPACE Country;
 
@@ -271,3 +271,11 @@ loadDefaultCountries 'Загрузить стандартные страны'() 
 } IN loadDefault;
 
 @implementLoadDefaultData(loadDefaultCountries);
+
+loadDefaultData () + {
+    IF NOT scheduledTask('Заполнение выходных дней') THEN {
+        createScheduledTask('Заполнение выходных дней', dateTimeToDateTime(currentDate(), 06:00), 86400, SchedulerStartType.afterStart);
+        daysOfMonth(UserScheduledTask t) <- '1' WHERE t = scheduledTask('Заполнение выходных дней');
+        createScheduledTaskDetail('Заполнение выходных дней', 1, 'Country.fillDaysOff[]');
+    }
+}
